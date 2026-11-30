@@ -149,6 +149,14 @@ if command -v python3 >/dev/null 2>&1; then
         { echo "error: the manifest is not valid JSON" >&2; exit 1; }
 fi
 
+# --- Brand icon (hicolor) ------------------------------------------------------
+# A provider is not launched from a menu (no .desktop), but package managers and
+# software centres show the hicolor icon for the package.
+for icon in "$ROOT"/packaging/linux/hicolor/*/apps/displayxr-leia-conversion.png; do
+    size="$(basename "$(dirname "$(dirname "$icon")")")"
+    install -D -m 0644 "$icon" "$STAGE/usr/share/icons/hicolor/$size/apps/displayxr-leia-conversion.png"
+done
+
 # --- Depends: one .deb for Ubuntu 22.04, 24.04 and 26.04 ----------------------
 # Two independent failure modes, both checked here (the runtime's #1656 fix):
 #  1. The glibc / libstdc++ floor is the build host's, so the package is built
