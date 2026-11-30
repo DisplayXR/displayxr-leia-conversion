@@ -347,8 +347,13 @@ FunctionEnd
 ; Interface Settings
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${SOURCE_DIR}\assets\displayxr_white.ico"
-!define MUI_UNICON "${SOURCE_DIR}\assets\displayxr_white.ico"
+!define MUI_ICON   "${SOURCE_DIR}\assets\displayxr_white.ico"
+!define MUI_UNICON "${SOURCE_DIR}\assets\displayxr_uninstall.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "${SOURCE_DIR}\assets\nsis_header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP   "${SOURCE_DIR}\assets\nsis_welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SOURCE_DIR}\assets\nsis_welcome.bmp"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${SOURCE_DIR}\LICENSE"
@@ -430,6 +435,8 @@ Section "Leia Conversion Provider"
 	; The Restart Manager helper, next to Uninstall.exe: the uninstaller needs
 	; it to release the DLL before deleting it.
 	File "${BIN_DIR}\tools\dxr-rm-close.exe"
+	; Apps & Features icon: the provider DLL carries no icon resource.
+	File "/oname=displayxr-leia-conversion.ico" "${SOURCE_DIR}\assets\displayxr_white.ico"
 
 	; ADR-054 N4b: the digest of the DLL just written, so the enforcing
 	; provenance gate admits it even when this build is unsigned.
@@ -476,7 +483,7 @@ Section "Leia Conversion Provider"
 	WriteRegStr HKLM "${ARP_KEY}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
 	WriteRegStr HKLM "${ARP_KEY}" "QuietUninstallString" "$\"$INSTDIR\Uninstall.exe$\" /S"
 	WriteRegStr HKLM "${ARP_KEY}" "InstallLocation" "$INSTDIR"
-	WriteRegStr HKLM "${ARP_KEY}" "DisplayIcon" "$INSTDIR\${CONV_DLL}"
+	WriteRegStr HKLM "${ARP_KEY}" "DisplayIcon" "$INSTDIR\displayxr-leia-conversion.ico"
 	WriteRegStr HKLM "${ARP_KEY}" "Publisher" "Leia Inc."
 	WriteRegStr HKLM "${ARP_KEY}" "DisplayVersion" "${VERSION}"
 	WriteRegDWORD HKLM "${ARP_KEY}" "VersionMajor" ${VERSION_MAJOR}
@@ -531,6 +538,7 @@ Section "Uninstall"
 
 	!insertmacro DeleteHeld "$INSTDIR\${CONV_DLL}"
 	Delete "$INSTDIR\dxr-rm-close.exe"
+	Delete "$INSTDIR\displayxr-leia-conversion.ico"
 	Delete "$INSTDIR\Uninstall.exe"
 
 	Call un.ConvRmEnd
