@@ -191,7 +191,7 @@ check_iface(struct xrt_conversion_plugin_iface *iface)
 	CHECK(iface->struct_size == sizeof(struct xrt_conversion_plugin_iface));
 	CHECK(iface->reserved_0 == 0u);
 	CHECK(iface->id != nullptr && strcmp(iface->id, "leia-conversion") == 0);
-	CHECK(iface->display_name != nullptr && strcmp(iface->display_name, "Leia conversion") == 0);
+	CHECK(iface->display_name != nullptr && strcmp(iface->display_name, "DXR Leia Conversion") == 0);
 	CHECK(XRT_CONV_IFACE_HAS(iface, get_provider_status));
 	CHECK(XRT_CONV_IFACE_HAS(iface, probe));
 	CHECK(XRT_CONV_IFACE_HAS(iface, describe_cap));
