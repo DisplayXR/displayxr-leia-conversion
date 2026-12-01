@@ -17,12 +17,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Leia Inc."
-            VALUE "FileDescription", "DisplayXR Leia Conversion Provider Plug-in"
+            VALUE "FileDescription", "DXR Leia Conversion (conversion provider)"
             VALUE "FileVersion", "@PROJECT_VERSION@.@BUILD_NUM@"
             VALUE "InternalName", "DisplayXR-LeiaConversion"
             VALUE "LegalCopyright", "Copyright (c) 2026 Leia Inc."
             VALUE "OriginalFilename", "DisplayXR-LeiaConversion.dll"
-            VALUE "ProductName", "DisplayXR Leia Conversion Provider"
+            VALUE "ProductName", "DXR Leia Conversion"
             VALUE "ProductVersion", "@PROJECT_VERSION@"
         END
     END

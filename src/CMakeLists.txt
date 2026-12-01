@@ -160,7 +160,7 @@ if(NOT WIN32)
     \"file_format_version\": \"1.0\",
     \"plugin\": {
         \"id\":           \"leia-conversion\",
-        \"display_name\": \"Leia conversion\",
+        \"display_name\": \"DXR Leia Conversion\",
         \"vendor\":       \"Leia Inc.\",
         \"version\":      \"${DXR_PLUGIN_GIT_DESC}\",
         \"binary_path\":  \"$<TARGET_FILE:DisplayXR-LeiaConversion>\",

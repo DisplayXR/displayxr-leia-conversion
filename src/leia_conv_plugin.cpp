@@ -1443,7 +1443,7 @@ struct xrt_conversion_plugin_iface g_iface = {
     LEIA_CONV_ID,
     // The name every user-facing list shows (`displayxr-cli conv list`, the
     // Dashboard). Plain: it does not name the conversion technology.
-    "Leia conversion",
+    "DXR Leia Conversion",
     "Leia Inc.",
     DXR_PLUGIN_GIT_DESC,
     lc_get_provider_status,

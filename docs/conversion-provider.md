@@ -150,7 +150,7 @@ The installer writes, in the 64-bit view:
 | `HKLM\Software\DisplayXR\ConversionProviders\leia-conversion` | |
 |---|---|
 | `Binary` | `<install dir>\DisplayXR-LeiaConversion.dll` (`%ProgramFiles%\DisplayXR\Plugins\LeiaConversion`) |
-| `DisplayName` | `Leia conversion (NeurD)` |
+| `DisplayName` | `DXR Leia Conversion` |
 | `Vendor` | `Leia Inc.` |
 | `ProbeOrder` | `50` (the vendor band) |
 | `Supersedes` | `dp-lift` — hides the runtime's legacy adapter over a display plug-in's lift slots (an older Leia SR plug-in), so the two are never listed twice; it never affects selection among other providers, so an absent module still falls through |

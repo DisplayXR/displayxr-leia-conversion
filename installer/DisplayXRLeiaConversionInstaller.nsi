@@ -80,7 +80,7 @@
 ;--------------------------------
 ; General Attributes
 
-Name "DisplayXR Leia Conversion ${VERSION}"
+Name "DXR Leia Conversion ${VERSION}"
 !ifdef INNER
 	OutFile "$%TEMP%\DisplayXRLeiaConversion_inner.exe"
 	RequestExecutionLevel user
@@ -456,7 +456,7 @@ Section "Leia Conversion Provider"
 	; -----------------------------------------------------------------
 	DeleteRegValue HKLM "${CONV_KEY}" "Version"
 	WriteRegStr   HKLM "${CONV_KEY}" "Binary"          "$INSTDIR\${CONV_DLL}"
-	WriteRegStr   HKLM "${CONV_KEY}" "DisplayName"     "Leia conversion"
+	WriteRegStr   HKLM "${CONV_KEY}" "DisplayName"     "DXR Leia Conversion"
 	WriteRegStr   HKLM "${CONV_KEY}" "Vendor"          "Leia Inc."
 	WriteRegStr   HKLM "${CONV_KEY}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
 	WriteRegStr   HKLM "${CONV_KEY}" "Supersedes"      "dp-lift"
@@ -479,7 +479,7 @@ Section "Leia Conversion Provider"
 	WriteUninstaller "$INSTDIR\Uninstall.exe"
 !endif
 
-	WriteRegStr HKLM "${ARP_KEY}" "DisplayName" "DisplayXR Leia Conversion Provider"
+	WriteRegStr HKLM "${ARP_KEY}" "DisplayName" "DXR Leia Conversion"
 	WriteRegStr HKLM "${ARP_KEY}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
 	WriteRegStr HKLM "${ARP_KEY}" "QuietUninstallString" "$\"$INSTDIR\Uninstall.exe$\" /S"
 	WriteRegStr HKLM "${ARP_KEY}" "InstallLocation" "$INSTDIR"
@@ -571,7 +571,7 @@ Function .onInit
 	Quit
 !endif
 	${IfNot} ${RunningX64}
-		!insertmacro AbortWithReason 3 "DisplayXR Leia Conversion requires 64-bit Windows."
+		!insertmacro AbortWithReason 3 "DXR Leia Conversion requires 64-bit Windows."
 	${EndIf}
 FunctionEnd
 
@@ -579,9 +579,9 @@ FunctionEnd
 ; Version Information
 
 VIProductVersion "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.0"
-VIAddVersionKey "ProductName" "DisplayXR Leia Conversion Provider"
+VIAddVersionKey "ProductName" "DXR Leia Conversion"
 VIAddVersionKey "CompanyName" "Leia Inc."
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Leia Inc."
-VIAddVersionKey "FileDescription" "DisplayXR Leia Conversion Provider Installer"
+VIAddVersionKey "FileDescription" "DXR Leia Conversion Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"

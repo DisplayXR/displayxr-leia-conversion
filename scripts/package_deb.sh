@@ -135,7 +135,7 @@ cat > "$MANIFEST" <<JSON
     "file_format_version": "1.0",
     "plugin": {
         "id":           "leia-conversion",
-        "display_name": "Leia conversion",
+        "display_name": "DXR Leia Conversion",
         "vendor":       "Leia Inc.",
         "version":      "$VERSION",
         "binary_path":  "/usr/lib/displayxr/plugins/DisplayXR-LeiaConversion.so",
@@ -221,7 +221,7 @@ Replaces: $SPLIT_REL
 Breaks: $SPLIT_REL
 Installed-Size: $INSTALLED_KB
 Maintainer: Leia Inc / The DisplayXR Project <noreply@displayxr.dev>
-Description: DisplayXR Leia conversion provider (2D to 3D)
+Description: DXR Leia Conversion - Leia 2D-to-3D conversion provider
  The Leia conversion provider for the DisplayXR OpenXR runtime: Convert to 3D
  with views that follow the tracked viewer. Drops into the runtime's built-in
  plug-in directory (/usr/lib/displayxr/plugins) with the vendor probe order

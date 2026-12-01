@@ -242,7 +242,7 @@ main(int argc, char **argv)
 	}
 	printf("provider: id=%s name=\"%s\" vendor=\"%s\" version=%s api=%u\n", iface->id, iface->display_name,
 	       iface->vendor, iface->version, pv);
-	if (strcmp(iface->display_name, "Leia conversion") != 0) {
+	if (strcmp(iface->display_name, "DXR Leia Conversion") != 0) {
 		fprintf(stderr, "FAIL wording: the provider's name is \"%s\", expected \"Leia conversion\"\n",
 		        iface->display_name);
 		return 1;
