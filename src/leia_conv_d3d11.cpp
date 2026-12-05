@@ -593,19 +593,40 @@ compile(ID3D11Device *dev, const char *entry, const char *target, ID3DBlob **out
 } // namespace
 
 extern "C" struct leia_conv_d3d11 *
-leia_conv_d3d11_create(uint64_t preferred_luid, uint64_t avoid_luid)
+leia_conv_d3d11_create(uint64_t preferred_luid, uint64_t avoid_luid, void *shared_device)
 {
+	auto *shared = static_cast<ID3D11Device *>(shared_device);
 	auto *d = new (std::nothrow) leia_conv_d3d11();
 	if (d == nullptr) {
+		safe_release(shared);
 		return nullptr;
 	}
-	IDXGIAdapter1 *adapter = (preferred_luid != 0 && preferred_luid != avoid_luid) ? find_adapter(preferred_luid)
-	                                                                                 : nullptr;
-	const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-	HRESULT hr = D3D11CreateDevice(adapter, adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
-	                               nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &d->dev,
-	                               nullptr, &d->ctx);
-	safe_release(adapter);
+	if (shared != nullptr && avoid_luid != 0) {
+		IDXGIDevice *sd = nullptr;
+		IDXGIAdapter *sa = nullptr;
+		DXGI_ADAPTER_DESC desc = {};
+		if (SUCCEEDED(shared->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void **>(&sd))) &&
+		    SUCCEEDED(sd->GetAdapter(&sa)) && SUCCEEDED(sa->GetDesc(&desc)) &&
+		    luid_u64(desc.AdapterLuid) == avoid_luid) {
+			safe_release(shared);
+		}
+		safe_release(sa);
+		safe_release(sd);
+	}
+	HRESULT hr = S_OK;
+	if (shared != nullptr) {
+		d->dev = shared; // the caller's reference
+		d->dev->GetImmediateContext(&d->ctx);
+	} else {
+		IDXGIAdapter1 *adapter = (preferred_luid != 0 && preferred_luid != avoid_luid)
+		                             ? find_adapter(preferred_luid)
+		                             : nullptr;
+		const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+		hr = D3D11CreateDevice(adapter, adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+		                       nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &d->dev,
+		                       nullptr, &d->ctx);
+		safe_release(adapter);
+	}
 	if (FAILED(hr) || d->dev == nullptr ||
 	    FAILED(d->dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void **>(&d->dev1)))) {
 		U_LOG_W("Leia conversion: no D3D11.1 device (0x%08lx)", (unsigned long)hr);
@@ -667,7 +688,8 @@ leia_conv_d3d11_create(uint64_t preferred_luid, uint64_t avoid_luid)
 		leia_conv_d3d11_destroy(&d);
 		return nullptr;
 	}
-	U_LOG_W("Leia conversion: own D3D11 device on adapter %016llx (FL 0x%x)%s", (unsigned long long)d->luid,
+	U_LOG_W("Leia conversion: %s D3D11 device on adapter %016llx (FL 0x%x)%s",
+	        shared != nullptr ? "NeurD's (shared, CUDA adapter)" : "own", (unsigned long long)d->luid,
 	        (unsigned)d->dev->GetFeatureLevel(),
 	        d->dev5 == nullptr ? " — no shared fences on this OS: FENCE_NT images are refused" : "");
 	return d;

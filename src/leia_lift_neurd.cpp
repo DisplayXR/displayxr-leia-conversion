@@ -853,6 +853,10 @@ struct global
 
 	ID3D11Device *nd_dev = nullptr; //!< NeurD-owned (never Released) unless nd_dev_owned.
 	bool nd_dev_owned = false;      //!< nd_dev is the plug-in's own device (NeurD < 0.4.3): Release it.
+	//! CUDA backend: nd_dev was created on the adapter of CUDA device 0 (the
+	//! one NeurD's CUDA/TensorRT backend runs on), so it may be shared with the
+	//! provider (leia_lift_neurd_share_device).
+	bool nd_dev_on_cuda = false;
 	ID3D11DeviceContext *nd_ctx = nullptr;
 	ID3D11Query *nd_done = nullptr;
 	ID3D11ComputeShader *cs_pack = nullptr;
@@ -1194,6 +1198,61 @@ release_nd_dev_locked()
 	}
 	g.nd_dev = nullptr;
 	g.nd_dev_owned = false;
+	g.nd_dev_on_cuda = false;
+}
+
+/*!
+ * LUID of CUDA device 0 — the device NeurD's CUDA/TensorRT backend converts on
+ * — through the driver API in nvcuda.dll, loaded from System32 at run time (no
+ * CUDA link dependency). false: no NVIDIA driver, or the query failed.
+ */
+bool
+cuda_device0_luid(LUID *out)
+{
+	typedef int(__stdcall * pfn_cuInit)(unsigned int);
+	typedef int(__stdcall * pfn_cuDeviceGet)(int *, int);
+	typedef int(__stdcall * pfn_cuDeviceGetLuid)(char *, unsigned int *, int);
+	HMODULE m = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (m == nullptr) {
+		return false;
+	}
+	auto init = reinterpret_cast<pfn_cuInit>(GetProcAddress(m, "cuInit"));
+	auto get = reinterpret_cast<pfn_cuDeviceGet>(GetProcAddress(m, "cuDeviceGet"));
+	auto luid = reinterpret_cast<pfn_cuDeviceGetLuid>(GetProcAddress(m, "cuDeviceGetLuid"));
+	bool ok = false;
+	int dev = 0;
+	char raw[8] = {};
+	unsigned int mask = 0;
+	if (init != nullptr && get != nullptr && luid != nullptr && init(0) == 0 && get(&dev, 0) == 0 &&
+	    luid(raw, &mask, dev) == 0) {
+		memcpy(out, raw, sizeof(*out));
+		ok = true;
+	}
+	FreeLibrary(m);
+	return ok;
+}
+
+//! The DXGI adapter whose LUID is @p l (AddRef'd), or nullptr.
+IDXGIAdapter1 *
+adapter_by_luid(const LUID &l)
+{
+	IDXGIFactory1 *f = nullptr;
+	if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&f)) || f == nullptr) {
+		return nullptr;
+	}
+	IDXGIAdapter1 *found = nullptr;
+	IDXGIAdapter1 *a = nullptr;
+	for (UINT i = 0; found == nullptr && f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+		DXGI_ADAPTER_DESC1 d = {};
+		if (SUCCEEDED(a->GetDesc1(&d)) && d.AdapterLuid.HighPart == l.HighPart &&
+		    d.AdapterLuid.LowPart == l.LowPart) {
+			found = a;
+		} else {
+			a->Release();
+		}
+	}
+	f->Release();
+	return found;
 }
 
 //! Build the NeurD-device side of the bridge. Called with g.mtx held.
@@ -1223,8 +1282,28 @@ setup_nd_device_locked()
 		// example does.
 		ID3D11Device *dev = nullptr;
 		ID3D11DeviceContext *ctx = nullptr;
-		HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-		                               nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+		// CUDA: the device must sit on the GPU CUDA runs on (CUDA-D3D11 interop
+		// registers only that adapter's resources). The default adapter is the
+		// wrong one on hybrid-graphics (Optimus) machines, where it is the iGPU.
+		IDXGIAdapter1 *cuda_adapter = nullptr;
+		LUID cuda_luid = {};
+		if (g.backend == NEURD_BACKEND_CUDA) {
+			if (cuda_device0_luid(&cuda_luid)) {
+				cuda_adapter = adapter_by_luid(cuda_luid);
+			}
+			if (cuda_adapter == nullptr) {
+				U_LOG_W("Leia lift: CUDA device 0's adapter not found (LUID %s) — falling back to the default "
+				        "adapter",
+				        cuda_luid.LowPart != 0 || cuda_luid.HighPart != 0 ? "matches no DXGI adapter"
+				                                                           : "unavailable");
+			}
+		}
+		HRESULT hr = D3D11CreateDevice(cuda_adapter, cuda_adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN
+		                                                                      : D3D_DRIVER_TYPE_HARDWARE,
+		                               nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev,
+		                               nullptr, &ctx);
+		const bool on_cuda = cuda_adapter != nullptr;
+		safe_release(cuda_adapter);
 		if (FAILED(hr) || dev == nullptr || ctx == nullptr) {
 			U_LOG_W("Leia lift: NeurD < 0.4.3 and D3D11CreateDevice for the plug-in's bridge device failed "
 			        "(0x%08x) — lift unavailable",
@@ -1237,12 +1316,14 @@ setup_nd_device_locked()
 		ctx->Release();
 		g.nd_dev = dev;
 		g.nd_dev_owned = true;
+		g.nd_dev_on_cuda = on_cuda;
 		LUID l = {};
 		const bool have_luid = device_luid(dev, &l);
 		U_LOG_W("Leia lift: %s — using the plug-in's own D3D11 device on the "
-		        "default adapter (LUID %08lx:%08lx)%s",
+		        "%s adapter (LUID %08lx:%08lx)%s",
 		        LEIA_NEURD_HAS(g.nd, get_dx_device) ? "the backend exposes no D3D11 device of its own"
 		                                            : "NeurD < 0.4.3: no get_dx_device",
+		        on_cuda ? "CUDA device 0's" : "default",
 		        have_luid ? (unsigned long)l.HighPart : 0UL, have_luid ? (unsigned long)l.LowPart : 0UL,
 		        g.backend == NEURD_BACKEND_CUDA
 		            ? " — the CUDA/TensorRT backend converts on it directly; it must be the NVIDIA GPU"
@@ -1715,6 +1796,12 @@ struct lift_stream
 	ID3D11ShaderResourceView *in_srv;
 	ID3D11Buffer *in_buf;
 	ID3D11UnorderedAccessView *in_uav;
+	//! Direct input (caller on NeurD's own device, see leia_lift_neurd_share_device):
+	//! the pack reads the caller's texture through this view; in_nd / in_ours
+	//! stay NULL. in_src_key is the texture the view was made for (the view holds it).
+	ID3D11Texture2D *in_src_key;
+	ID3D11ShaderResourceView *in_src_srv;
+	bool in_direct_logged; //!< last logged input path (true = direct); starts false
 
 	// Output bridge.
 	uint32_t out_w, out_h;
@@ -1770,6 +1857,8 @@ struct lift_stream
 void
 release_in_bridge(lift_stream *s)
 {
+	safe_release(s->in_src_srv);
+	s->in_src_key = nullptr; // held by the view
 	safe_release(s->in_uav);
 	safe_release(s->in_buf);
 	safe_release(s->in_srv);
@@ -1887,6 +1976,54 @@ ensure_in_bridge(lift_stream *s, uint32_t w, uint32_t h, DXGI_FORMAT family)
 	s->in_w = w;
 	s->in_h = h;
 	s->in_family = family;
+	return true;
+}
+
+/*!
+ * Direct input: the caller records on NeurD's own device (CUDA, shared — see
+ * leia_lift_neurd_share_device), so the pack reads @p tex itself: no bridge
+ * texture, no copy into it, no CPU wait between the two. Keeps the raw
+ * buffer NeurD takes and a view of @p tex (re-made when the texture changes).
+ */
+bool
+ensure_in_direct(lift_stream *s, ID3D11Texture2D *tex, uint32_t w, uint32_t h, DXGI_FORMAT family)
+{
+	if (s->in_nd != nullptr || s->in_buf == nullptr || s->in_w != w || s->in_h != h || s->in_family != family) {
+		release_in_bridge(s);
+		D3D11_BUFFER_DESC bd = {};
+		bd.ByteWidth = w * h * 4;
+		bd.Usage = D3D11_USAGE_DEFAULT;
+		bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_SHARED;
+		D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+		ud.Format = DXGI_FORMAT_R32_TYPELESS;
+		ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+		ud.Buffer.NumElements = w * h;
+		ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+		if (FAILED(g.nd_dev->CreateBuffer(&bd, nullptr, &s->in_buf)) ||
+		    FAILED(g.nd_dev->CreateUnorderedAccessView(s->in_buf, &ud, &s->in_uav))) {
+			LIFT_WARN_ONCE("Leia lift: direct input buffer %ux%u failed", w, h);
+			release_in_bridge(s);
+			return false;
+		}
+		s->in_w = w;
+		s->in_h = h;
+		s->in_family = family;
+	}
+	if (s->in_src_key != tex) {
+		safe_release(s->in_src_srv);
+		s->in_src_key = nullptr;
+		D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+		sd.Format =
+		    (family == DXGI_FORMAT_B8G8R8A8_TYPELESS) ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+		sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		sd.Texture2D.MipLevels = 1;
+		if (FAILED(g.nd_dev->CreateShaderResourceView(tex, &sd, &s->in_src_srv))) {
+			LIFT_WARN_ONCE("Leia lift: direct input view %ux%u failed (needs a shader-resource texture)", w, h);
+			return false;
+		}
+		s->in_src_key = tex;
+	}
 	return true;
 }
 
@@ -2738,17 +2875,33 @@ leia_lift_neurd_convert(struct leia_lift_neurd *l,
 #endif
 		}
 
-		if (!ensure_in_bridge(s, w, h, family)) {
+		// Same device as NeurD (CUDA, shared): one immediate context, so the
+		// pack below is ordered after the caller's work without a bridge copy
+		// or a CPU wait. Only when the input covers exactly w x h (the pack
+		// reads the view from its origin, as it reads the bridge).
+		const bool direct = s->dev == g.nd_dev && idesc.Width == w && idesc.Height == h &&
+		                    idesc.MipLevels == 1 && idesc.ArraySize == 1 &&
+		                    (idesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0;
+		if (direct != s->in_direct_logged) {
+			s->in_direct_logged = direct;
+			U_LOG_W("Leia lift: stream %llu input %s", (unsigned long long)s->id,
+			        direct ? "direct on NeurD's device (no bridge copy, no CPU wait)"
+			               : "through the bridge (copy + CPU wait)");
+		}
+		if (direct ? !ensure_in_direct(s, in_tex, w, h, family) : !ensure_in_bridge(s, w, h, family)) {
 			in_tex->Release();
 			return false;
 		}
 
 		// ---- 1. Caller's texture -> input bridge (our device), CPU-drained.
+		// Direct: nothing to do (the view holds the texture).
 		stamp(ts_a);
-		D3D11_BOX box = {0, 0, 0, w, h, 1};
-		ctx->CopySubresourceRegion(s->in_ours, 0, 0, 0, 0, in_tex, 0, &box);
+		if (!direct) {
+			D3D11_BOX box = {0, 0, 0, w, h, 1};
+			ctx->CopySubresourceRegion(s->in_ours, 0, 0, 0, 0, in_tex, 0, &box);
+		}
 		in_tex->Release();
-		if (!drain(ctx, s->our_done, "caller")) {
+		if (!direct && !drain(ctx, s->our_done, "caller")) {
 			return false;
 		}
 		stamp(ts_b);
@@ -2759,7 +2912,7 @@ leia_lift_neurd_convert(struct leia_lift_neurd *l,
 		}
 		g.nd_ctx->CSSetShader(g.cs_pack, nullptr, 0);
 		g.nd_ctx->CSSetConstantBuffers(0, 1, &g.cb);
-		g.nd_ctx->CSSetShaderResources(0, 1, &s->in_srv);
+		g.nd_ctx->CSSetShaderResources(0, 1, direct ? &s->in_src_srv : &s->in_srv);
 		g.nd_ctx->CSSetUnorderedAccessViews(0, 1, &s->in_uav, nullptr);
 		g.nd_ctx->Dispatch(groups16(w), groups16(h), 1);
 		unbind_cs();
@@ -3342,6 +3495,20 @@ leia_lift_neurd_probe_presence(struct leia_lift_neurd *l, struct leia_lift_neurd
 	}
 	file_product_name(out->path, out->product_name, sizeof(out->product_name));
 	return true;
+}
+
+extern "C" void *
+leia_lift_neurd_share_device(struct leia_lift_neurd *l)
+{
+	if (l == nullptr || g.state.load() != G_READY) {
+		return nullptr;
+	}
+	std::lock_guard<std::mutex> lock(g.mtx);
+	if (g.backend != NEURD_BACKEND_CUDA || !g.nd_dev_owned || !g.nd_dev_on_cuda || g.nd_dev == nullptr) {
+		return nullptr;
+	}
+	g.nd_dev->AddRef();
+	return g.nd_dev;
 }
 
 extern "C" void
