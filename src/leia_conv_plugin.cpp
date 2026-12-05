@@ -811,12 +811,18 @@ lc_warm(struct xrt_conversion_plugin_instance *inst,
 	if (ms == LEIA_LIFT_MODULE_READY && d->dx == nullptr && !is_cancelled(cancel_ctx)) {
 		uint64_t preferred = 0, avoid = 0;
 		(void)host_adapter_hint(&preferred, &avoid);
+		struct leia_lift_neurd_status st;
+		leia_lift_neurd_get_status(d->lift, &st);
 		if (preferred == 0) {
-			struct leia_lift_neurd_status st;
-			leia_lift_neurd_get_status(d->lift, &st);
 			preferred = st.nd_luid; // no hint: next to NeurD, so its bridge stays same-adapter
 		}
-		d->dx = leia_conv_d3d11_create(preferred, avoid);
+		// CUDA with NeurD's device on CUDA's GPU, and the host wants that same
+		// adapter: record on NeurD's device itself, so the input reaches NeurD
+		// without the cross-device bridge. Any other case (DirectML, hybrid
+		// graphics with the host on the other GPU, no CUDA match) keeps a
+		// device of our own and the bridge.
+		void *shared = preferred == st.nd_luid ? leia_lift_neurd_share_device(d->lift) : nullptr;
+		d->dx = leia_conv_d3d11_create(preferred, avoid, shared);
 		device_ok = d->dx != nullptr;
 	}
 	{
@@ -1407,7 +1413,7 @@ const struct xrt_component_setting_desc g_settings[] = {
 #else
     {"NeurDPath", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "absolute path of the Leia conversion runtime's library; when set it is the only place looked at"},
-    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "directml", "auto | directml | cuda | openvino"},
+    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "auto", "auto | directml | cuda | openvino"},
     {"Scale", XRT_COMPONENT_SETTING_TYPE_ENUM, "720", "none | 720 | 1080 | 1440 (input autoscaling)"},
     {"InteractiveMin", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "x.y.z: oldest Leia conversion runtime whose interactive convert is used (clamped up to 0.4.4); unset = the "

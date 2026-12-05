@@ -40,9 +40,14 @@ struct leia_conv_d3d11;
  * Create the device: on the adapter whose LUID is @p preferred_luid when one
  * matches (0 = none), avoiding @p avoid_luid, else the default hardware
  * adapter. NULL on failure (no usable D3D11.1 device).
+ *
+ * @p shared_device (ID3D11Device*, may be NULL): record on this device
+ * instead of creating one — the conversion module's own device, shared so its
+ * input bridge needs no cross-device copy. Takes over the caller's reference
+ * (also on failure). Ignored, and Released, when it sits on @p avoid_luid.
  */
 struct leia_conv_d3d11 *
-leia_conv_d3d11_create(uint64_t preferred_luid, uint64_t avoid_luid);
+leia_conv_d3d11_create(uint64_t preferred_luid, uint64_t avoid_luid, void *shared_device);
 
 void
 leia_conv_d3d11_destroy(struct leia_conv_d3d11 **d);

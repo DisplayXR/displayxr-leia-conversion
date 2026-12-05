@@ -331,6 +331,18 @@ void
 leia_lift_neurd_get_status(struct leia_lift_neurd *lift, struct leia_lift_neurd_status *out);
 
 /*!
+ * Windows, CUDA backend: NeurD's D3D11 device (ID3D11Device*, AddRef'd: the
+ * caller Releases it) when the plug-in created it on CUDA device 0's adapter,
+ * so the provider can record on the same device and the convert skips the
+ * cross-device input bridge (one copy and one CPU wait fewer). NULL on any
+ * other backend, or when CUDA's adapter was not found (the default-adapter
+ * fallback, e.g. hybrid graphics without a match): keep a device of your own;
+ * the bridge handles it as before. Call after activation reached READY.
+ */
+void *
+leia_lift_neurd_share_device(struct leia_lift_neurd *lift);
+
+/*!
  * Manual mode: discovery + (re)activation on the caller's thread. BLOCKS for
  * the load and NeurD's init (licence activation, model load — seconds, and
  * not interruptible once NeurD_init is running). Re-probes at once (no 30 s

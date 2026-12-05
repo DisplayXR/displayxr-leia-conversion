@@ -160,11 +160,18 @@ Each transition logs one WARN (`Leia lift: ...`).
 
 ### Backend
 
-`NeurD_set_backend` is called immediately before init; NeurD keeps a forced backend for
-the process, so the **first** DP to activate NeurD decides it. On NeurD 0.4.3+ the D3D11
-path needs NeurD's D3D11 device (`NeurD_get_dx_device`), which only the **DirectML**
-backend provides — CUDA and OpenVINO return none, and lift then reports unavailable with
-a WARN naming the fix. Hence the default is `directml`, not NeurD's own `auto`. NeurD
+`NeurD_set_backend` is called immediately before init, unless the backend is `auto`;
+NeurD keeps a forced backend for the process, so the **first** DP to activate NeurD
+decides it. The default is `auto`: nothing is forced and NeurD picks. On Windows it takes
+TensorRT when the first real adapter is NVIDIA, otherwise DirectML. A backend whose init
+fails falls through to DirectML, then OpenVINO. One such failure is TensorRT with no
+engines for the GPU's architecture. On NeurD 0.4.3+ only **DirectML** has a D3D11 device
+of its own (`NeurD_get_dx_device`). With **CUDA / TensorRT** the plug-in creates the
+device itself, on CUDA device 0's adapter. It shares that device with the provider when
+the host wants the same adapter, and otherwise bridges to it. OpenVINO has neither, so
+lift reports unavailable with a WARN naming the fix. Float depth (aux depth, the metric
+off-axis scale) stays DirectML-only. The default was `directml` until CUDA could drive
+the D3D11 path (NEURDW-141). NeurD
 0.3.x is the other way round — see below.
 
 ### NeurD 0.3.x
@@ -592,7 +599,7 @@ before; with neither set, nothing changes.
 | Env | Registry value | Default | Effect |
 |---|---|---|---|
 | `DXR_LEIA_LIFT` | — (env only) | on | `0` / `off` → caps `modes=0, state=0`; NeurD is never probed or loaded. |
-| `DXR_LEIA_LIFT_BACKEND` | `Backend` | `directml` | `auto` \| `directml` \| `cuda` \| `openvino`. First activation in the process wins (NeurD's forced backend is sticky). On NeurD 0.4.3+ only DirectML yields a D3D11 device; on 0.3.x use `cuda` (see *NeurD 0.3.x*). |
+| `DXR_LEIA_LIFT_BACKEND` | `Backend` | `auto` | `auto` \| `directml` \| `cuda` \| `openvino`. First activation in the process wins (NeurD's forced backend is sticky). `auto` lets NeurD pick (TensorRT on NVIDIA, else DirectML; see *Backend*). The D3D11 path runs on DirectML and CUDA; float depth needs DirectML. On 0.3.x use `cuda` (see *NeurD 0.3.x*). |
 | `DXR_LEIA_LIFT_SCALE` | `Scale` | unset (→ stream `input_scale`, else 720p) | Inference height bucket: `720` \| `1080` \| `1440` \| `none`. When set it overrides every stream's `input_scale`. NeurD's own default is 1440p; 720p is the fallback for latency. |
 | `DXR_LEIA_LIFT_VIEW_GAIN` | `ViewGain` | `1.0` | `G` in the eye → viewpoint mapping above, [0, 10]. Per stream. |
 | `DXR_LEIA_LIFT_Y_GAIN` | `YGain` | `1.0` | `Gy`: extra vertical look-around scale, [0, 10]. Only matters when the runtime sends y (axis mode XY / XYZ). Per stream. |
