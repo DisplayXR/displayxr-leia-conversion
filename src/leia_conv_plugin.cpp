@@ -1413,7 +1413,7 @@ const struct xrt_component_setting_desc g_settings[] = {
 #else
     {"NeurDPath", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "absolute path of the Leia conversion runtime's library; when set it is the only place looked at"},
-    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "directml", "auto | directml | cuda | openvino"},
+    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "auto", "auto | directml | cuda | openvino"},
     {"Scale", XRT_COMPONENT_SETTING_TYPE_ENUM, "720", "none | 720 | 1080 | 1440 (input autoscaling)"},
     {"InteractiveMin", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "x.y.z: oldest Leia conversion runtime whose interactive convert is used (clamped up to 0.4.4); unset = the "

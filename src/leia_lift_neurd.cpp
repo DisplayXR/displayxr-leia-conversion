@@ -530,7 +530,7 @@ read_knobs()
 {
 	struct knobs k = {};
 	k.enabled = true;
-	k.backend = BACKEND_DIRECTML;
+	k.backend = BACKEND_AUTO; // NeurD picks: TensorRT on NVIDIA, else DirectML; falls back on a failed init
 	k.autoscaling = NEURD_INPUT_AUTOSCALING_720P;
 	k.view_gain = 1.0f;
 	k.conv_gain = 0.4f;
@@ -835,7 +835,7 @@ struct global
 	std::atomic<uint64_t> stage_n{0}; //!< converts counted into the EMAs above
 	std::atomic<uint32_t> streams_live{0};
 
-	int requested_backend = BACKEND_DIRECTML; //!< First acquirer's choice (NeurD's forced backend is sticky).
+	int requested_backend = BACKEND_AUTO; //!< First acquirer's choice (NeurD's forced backend is sticky).
 	int32_t default_autoscaling = NEURD_INPUT_AUTOSCALING_720P;
 	struct knobs k0 = {}; //!< First acquirer's knobs (logged + interactive_min at activation).
 
