@@ -1423,7 +1423,9 @@ activation_worker()
 		if (LEIA_NEURD_HAS(nd, init_with_options)) {
 			struct NeurD_init_options opts = {};
 			opts.struct_size = sizeof(opts);
-			opts.photo_model_id = NEURD_MODEL_PHOTO_RELATIVE_QUALITY;
+			// 0: NEURD_MODEL_PHOTO_RELATIVE_QUALITY, which NeurD < 0.5.1 requires here.
+			// 0.5.1 removed the photo model and the name (the field is unused).
+			opts.photo_model_id = 0;
 			opts.video_model_id = g.k0.video_model;
 			st = NeurD_init_with_options(nd, 1 /* multithreaded: we call from the runtime's lift thread */, &opts);
 		} else if (LEIA_NEURD_HAS(nd, init)) {
