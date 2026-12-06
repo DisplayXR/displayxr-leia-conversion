@@ -110,6 +110,7 @@ if(NOT WIN32)
         leia_lift_depth.c
         leia_lift_depth.h)
     file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_cpu_ex REGEX "NeurD_convert_stream_cpu_ex[ ]*[(]")
+    file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_vk REGEX "NeurD_convert_stream_vk_ex[ ]*[(]")
     function(leia_conv_configure_posix tgt)
         target_include_directories(${tgt} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}
@@ -121,6 +122,10 @@ if(NOT WIN32)
         if(_lc_cpu_ex)
             target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_CPU_EX)
         endif()
+        if(_lc_vk AND _lc_cpu_ex)
+            # The runtime's POSIX GPU lane: OPAQUE_FD in, OPAQUE_FD views out.
+            target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_VK)
+        endif()
         set_target_properties(${tgt} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
             POSITION_INDEPENDENT_CODE ON)
@@ -129,6 +134,9 @@ if(NOT WIN32)
         set(_lc_cpu_ex_note "NeurD_convert_stream_cpu_ex: look-around + float depth")
     else()
         set(_lc_cpu_ex_note "headers predate NeurD_convert_stream_cpu_ex (< 0.5.0): fixed pair only")
+    endif()
+    if(_lc_vk AND _lc_cpu_ex)
+        set(_lc_cpu_ex_note "${_lc_cpu_ex_note}; NeurD_convert_stream_vk_ex: GPU lane (OPAQUE_FD)")
     endif()
     message(STATUS "Leia conversion provider: building DisplayXR-LeiaConversion.so (CPU transport; NeurD "
                    "headers at ${NEURD_SDK_ROOT}; ${_lc_cpu_ex_note})")
@@ -197,7 +205,7 @@ if(NOT WIN32)
             COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
                     --list-settings)
         set_tests_properties(test_conv_leia_posix_settings PROPERTIES
-            PASS_REGULAR_EXPRESSION "settings: 15 declared")
+            PASS_REGULAR_EXPRESSION "settings: 17 declared")
         # The function-table guard (neurd_table_has): a fake 0.5.0 libNeurD.so whose
         # table ends right before a PROT_NONE page. The provider must reach READY
         # without reading past the table and take convert_stream_cpu_ex ONLY when
