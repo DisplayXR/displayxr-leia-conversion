@@ -561,19 +561,26 @@ char g_licence[64] = {};
 
 #ifdef DXR_LEIA_NEURD_HAS_VK
 /*!
- * GPU images imported into NeurD, by the runtime's import_key (stable for the
- * memory's lifetime: the host re-keys a re-registered slot). Imported once and
- * reused; least recently used out past kVkCacheMax (a resize re-keys every
- * image), everything out when the last stream goes. g.mtx.
+ * GPU images imported into NeurD, by the runtime's import_key ("runtime-unique per
+ * allocation", never 0: the host tags every key). Imported once and reused;
+ * least recently used out past the cap, everything out when the last stream
+ * goes. A hit is also checked against the image's size, stride and allocation, so
+ * a key that ever came back for other memory is re-imported, never written
+ * through a stale import. g.mtx.
  */
 struct vk_import
 {
 	uint64_t key;
 	uint32_t usage;
+	uint32_t width, height, stride;
+	uint64_t allocation_size;
 	struct NeurD_vk_image *img;
 	uint64_t last_use;
 };
-constexpr size_t kVkCacheMax = 8;
+//! Cache entries per live stream: its two input slots and three output sets
+//! (displayxr-runtime#2954), with room for a reallocation in flight. Fewer would
+//! re-import an image every frame once a second stream runs.
+constexpr size_t kVkImportsPerStream = 8;
 std::vector<vk_import> g_vk_cache;
 uint64_t g_vk_tick = 0;
 
@@ -588,17 +595,35 @@ vk_release_all_locked()
 	g_vk_cache.clear();
 }
 
-//! The NeurD import of @p im for @p usage (importing it the first time). g.mtx held.
+//! The NeurD import of @p im for @p usage (importing it the first time), the cache
+//! holding up to kVkImportsPerStream per live stream. g.mtx held.
 struct NeurD_vk_image *
-vk_import_locked(const struct leia_conv_vk_image *im, uint32_t usage)
+vk_import_locked(const struct leia_conv_vk_image *im, uint32_t usage, size_t live_streams)
 {
-	for (auto &e : g_vk_cache) {
-		if (e.key == im->key && e.usage == usage) {
-			e.last_use = ++g_vk_tick;
-			return e.img;
+	if (im->key == 0) {
+		static bool logged = false;
+		if (!logged) {
+			logged = true;
+			U_LOG_W("Leia conversion: GPU image without an import_key: not converted on the GPU lane");
 		}
+		return nullptr;
 	}
-	if (g_vk_cache.size() >= kVkCacheMax) {
+	for (auto it = g_vk_cache.begin(); it != g_vk_cache.end(); ++it) {
+		if (it->key != im->key || it->usage != usage) {
+			continue;
+		}
+		if (it->width == im->width && it->height == im->height && it->stride == im->stride &&
+		    it->allocation_size == im->allocation_size) {
+			it->last_use = ++g_vk_tick;
+			return it->img;
+		}
+		// Same key, other memory: the old import is stale.
+		NeurD_release_vk_image(g.nd, it->img);
+		g_vk_cache.erase(it);
+		break;
+	}
+	const size_t cap = std::max<size_t>(1, live_streams) * kVkImportsPerStream;
+	while (g_vk_cache.size() >= cap) {
 		auto lru = g_vk_cache.begin();
 		for (auto it = g_vk_cache.begin(); it != g_vk_cache.end(); ++it) {
 			if (it->last_use < lru->last_use) {
@@ -629,7 +654,7 @@ vk_import_locked(const struct leia_conv_vk_image *im, uint32_t usage)
 		        usage == NEURD_VK_USAGE_INPUT ? "input" : "views", status_str(st));
 		return nullptr;
 	}
-	g_vk_cache.push_back({im->key, usage, img, ++g_vk_tick});
+	g_vk_cache.push_back({im->key, usage, im->width, im->height, im->stride, im->allocation_size, img, ++g_vk_tick});
 	return img;
 }
 #endif
@@ -1204,9 +1229,13 @@ convert_impl(struct leia_lift_neurd *lift,
 {
 	const bool vk = vin != nullptr;
 	if (vk) {
+		// 64-bit: no width can wrap the comparisons. Rows must fit the allocation.
 		if (lift == nullptr || params == nullptr || vviews == nullptr || vin->fd < 0 || vviews->fd < 0 ||
-		    vin->width == 0 || vin->height == 0 || vin->stride < vin->width * 4u ||
-		    vviews->width < vin->width * 2u || vviews->height < vin->height || vviews->stride < vviews->width * 4u) {
+		    vin->width == 0 || vin->height == 0 || (uint64_t)vin->stride < (uint64_t)vin->width * 4u ||
+		    (uint64_t)vviews->width < (uint64_t)vin->width * 2u || vviews->height < vin->height ||
+		    (uint64_t)vviews->stride < (uint64_t)vviews->width * 4u ||
+		    (uint64_t)vin->stride * vin->height > vin->allocation_size ||
+		    (uint64_t)vviews->stride * vviews->height > vviews->allocation_size) {
 			return false;
 		}
 	} else {
@@ -1422,8 +1451,10 @@ convert_impl(struct leia_lift_neurd *lift,
 		co.depth_info = &ex_info;
 #ifdef DXR_LEIA_NEURD_HAS_VK
 		if (vk) {
-			struct NeurD_vk_image *ni = vk_import_locked(vin, NEURD_VK_USAGE_INPUT);
-			struct NeurD_vk_image *nv = ni != nullptr ? vk_import_locked(vviews, NEURD_VK_USAGE_VIEWS) : nullptr;
+			const size_t live = lift->streams.size();
+			struct NeurD_vk_image *ni = vk_import_locked(vin, NEURD_VK_USAGE_INPUT, live);
+			struct NeurD_vk_image *nv =
+			    ni != nullptr ? vk_import_locked(vviews, NEURD_VK_USAGE_VIEWS, live) : nullptr;
 			if (nv == nullptr) {
 				return false; // logged by vk_import_locked
 			}

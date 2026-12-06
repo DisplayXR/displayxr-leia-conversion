@@ -42,6 +42,7 @@
 #include "leia_lift_viewpoint.h"
 #include <algorithm>
 #include <strings.h>
+#include <unistd.h> // getpid (LogFile)
 #define _stricmp strcasecmp
 #else
 #include "leia_conv_d3d11.h"
@@ -72,7 +73,6 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
-#include <unistd.h>
 #include <new>
 #include <vector>
 
@@ -244,7 +244,8 @@ struct leia_conv
 		uint32_t in_w = 0, in_h = 0, in_fmt = 0, out_w = 0, out_h = 0;
 		uint64_t gap_ns = 0, gap_max_ns = 0;
 		uint64_t pack_ns = 0, neurd_ns = 0, neurd_max_ns = 0, write_ns = 0, total_ns = 0;
-	} tm;
+	};
+	std::vector<conv_timing> tm; //!< [S] only: one window per stream (at most kMaxStreamsPerCap)
 	int64_t timing_period_s = -1; //!< -1 = setting not read yet; 0 = off
 #else
 	struct leia_conv_d3d11 *dx = nullptr;   //!< [S] only
@@ -366,11 +367,16 @@ views_have_depth(const struct snapshot &s)
 }
 
 //! POSIX: the loaded NeurD converts the runtime's GPU-lane images (OPAQUE_FD).
+//! Never together with depth: the GPU path returns no float depth, and a
+//! capability declaring both would let the runtime take the GPU lane and lose the
+//! depth it asked for. Depth wins (OpenVINO); CUDA has no float depth on this
+//! arm, so it keeps the GPU lane.
 bool
 views_vk(const struct snapshot &s)
 {
 #ifdef DXR_LEIA_NEURD_HAS_VK
-	return s.activated && s.status.module_status == LEIA_LIFT_MODULE_READY && s.status.vk_interop;
+	return s.activated && s.status.module_status == LEIA_LIFT_MODULE_READY && s.status.vk_interop &&
+	       !views_have_depth(s);
 #else
 	(void)s;
 	return false;
@@ -452,6 +458,13 @@ fill_cap(const struct snapshot &s, uint32_t index, struct xrt_conv_capability *c
 #endif
 	c->input_formats = (1u << XRT_CONV_FMT_RGBA8_UNORM) | (1u << XRT_CONV_FMT_RGBA8_SRGB) |
 	                   (1u << XRT_CONV_FMT_BGRA8_UNORM) | (1u << XRT_CONV_FMT_BGRA8_SRGB);
+#ifdef LEIA_CONV_CPU_TRANSPORT
+	if ((c->import_memory_kinds & XRT_CONV_MEM_VK_OPAQUE_FD) != 0) {
+		// NeurD's GPU path reads RGBA8 only (it has no BGRA8 format): without BGRA here
+		// the runtime normalises a BGRA source before it reaches either lane.
+		c->input_formats = (1u << XRT_CONV_FMT_RGBA8_UNORM) | (1u << XRT_CONV_FMT_RGBA8_SRGB);
+	}
+#endif
 	c->depth_output_format = XRT_CONV_FMT_R32_FLOAT;
 	c->max_streams = kMaxStreamsPerCap;
 	c->max_concurrent = 1;
@@ -1035,12 +1048,29 @@ timing_record(leia_conv *d,
 	if (period == 0) {
 		return;
 	}
-	auto &t = d->tm;
-	if (t.stream != stream) {
-		t = {};
-		t.stream = stream;
-		t.window_start_ns = t_start;
+	// One window per stream, so streams converting in turn do not reset each other's.
+	leia_conv::conv_timing *tp = nullptr;
+	for (auto &w : d->tm) {
+		if (w.stream == stream) {
+			tp = &w;
+			break;
+		}
 	}
+	if (tp == nullptr) {
+		if (d->tm.size() >= kMaxStreamsPerCap) {
+			// A stream that went away: drop the one idle longest.
+			auto oldest = std::min_element(d->tm.begin(), d->tm.end(),
+			                               [](const leia_conv::conv_timing &a, const leia_conv::conv_timing &b) {
+				                               return a.last_end_ns < b.last_end_ns;
+			                               });
+			d->tm.erase(oldest);
+		}
+		d->tm.push_back({});
+		tp = &d->tm.back();
+		tp->stream = stream;
+		tp->window_start_ns = t_start;
+	}
+	auto &t = *tp;
 	if (t.last_end_ns != 0) {
 		const uint64_t gap = t_start - t.last_end_ns;
 		t.gap_ns += gap;
@@ -1108,9 +1138,14 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	const bool gpu = img.memory_kind == XRT_CONV_MEM_VK_OPAQUE_FD;
 	if (gpu) {
 		const struct xrt_conv_image &t = out->views;
-		const bool rgba = img.format == XRT_CONV_FMT_RGBA8_UNORM || img.format == XRT_CONV_FMT_RGBA8_SRGB;
-		if (t.memory_kind != XRT_CONV_MEM_VK_OPAQUE_FD || !rgba || img.row_stride == 0 || t.row_stride == 0 ||
-		    t.array_layer != 0 || img.width == 0 || img.height == 0) {
+		auto is_rgba8 = [](uint32_t f) { return f == XRT_CONV_FMT_RGBA8_UNORM || f == XRT_CONV_FMT_RGBA8_SRGB; };
+		// Rows of row_stride bytes from offset 0 must fit the allocation (64-bit: no wrap).
+		auto fits = [](const struct xrt_conv_image &i) {
+			return i.width != 0 && i.height != 0 && (uint64_t)i.row_stride >= (uint64_t)i.width * 4u &&
+			       (uint64_t)i.row_stride * i.height <= i.byte_size;
+		};
+		if (t.memory_kind != XRT_CONV_MEM_VK_OPAQUE_FD || !is_rgba8(img.format) || !is_rgba8(t.format) ||
+		    t.array_layer != 0 || !fits(img) || !fits(t)) {
 			LIFT_LOG_ONCE("Leia conversion: GPU input (format %u, stride %u) with views target kind 0x%x "
 			              "(format %u, stride %u) not convertible (RGBA8 OPAQUE_FD both ways)",
 			              img.format, img.row_stride, t.memory_kind, t.format, t.row_stride);
