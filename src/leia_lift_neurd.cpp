@@ -1203,8 +1203,14 @@ release_nd_dev_locked()
 
 /*!
  * LUID of CUDA device 0 — the device NeurD's CUDA/TensorRT backend converts on
- * — through the driver API in nvcuda.dll, loaded from System32 at run time (no
- * CUDA link dependency). false: no NVIDIA driver, or the query failed.
+ * (its TensorRT engine makes device 0 current: media_sdk dnn_trt.cpp; the same
+ * CUDA_VISIBLE_DEVICES numbering applies to both, they share the process) —
+ * through the driver API in nvcuda.dll, at run time (no CUDA link dependency).
+ * false: no NVIDIA driver, or the query failed.
+ *
+ * NeurD's backend has normally mapped nvcuda.dll already; it is taken from
+ * there, and otherwise loaded from System32 and left mapped: cuInit has run in
+ * it, and unloading the driver under a live CUDA context is not safe.
  */
 bool
 cuda_device0_luid(LUID *out)
@@ -1212,7 +1218,10 @@ cuda_device0_luid(LUID *out)
 	typedef int(__stdcall * pfn_cuInit)(unsigned int);
 	typedef int(__stdcall * pfn_cuDeviceGet)(int *, int);
 	typedef int(__stdcall * pfn_cuDeviceGetLuid)(char *, unsigned int *, int);
-	HMODULE m = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	HMODULE m = GetModuleHandleW(L"nvcuda.dll");
+	if (m == nullptr) {
+		m = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	}
 	if (m == nullptr) {
 		return false;
 	}
@@ -1228,8 +1237,7 @@ cuda_device0_luid(LUID *out)
 		memcpy(out, raw, sizeof(*out));
 		ok = true;
 	}
-	FreeLibrary(m);
-	return ok;
+	return ok; // no FreeLibrary: see above
 }
 
 //! The DXGI adapter whose LUID is @p l (AddRef'd), or nullptr.
@@ -1283,8 +1291,12 @@ setup_nd_device_locked()
 		ID3D11Device *dev = nullptr;
 		ID3D11DeviceContext *ctx = nullptr;
 		// CUDA: the device must sit on the GPU CUDA runs on (CUDA-D3D11 interop
-		// registers only that adapter's resources). The default adapter is the
-		// wrong one on hybrid-graphics (Optimus) machines, where it is the iGPU.
+		// registers only that adapter's resources). Without that adapter there is
+		// no device to give it: the default adapter is the iGPU on hybrid-graphics
+		// (Optimus) machines, and when CUDA's GPU has no DXGI adapter at all (TCC)
+		// no adapter can interop with it. Refuse, so the runtime falls through to
+		// the next conversion provider instead of a READY module whose every
+		// convert fails. The default adapter stays for NeurD < 0.4.3 only.
 		IDXGIAdapter1 *cuda_adapter = nullptr;
 		LUID cuda_luid = {};
 		if (g.backend == NEURD_BACKEND_CUDA) {
@@ -1292,10 +1304,11 @@ setup_nd_device_locked()
 				cuda_adapter = adapter_by_luid(cuda_luid);
 			}
 			if (cuda_adapter == nullptr) {
-				U_LOG_W("Leia lift: CUDA device 0's adapter not found (LUID %s) — falling back to the default "
-				        "adapter",
+				U_LOG_W("Leia lift: CUDA device 0's adapter not found (LUID %s) — the CUDA/TensorRT backend "
+				        "needs a D3D11 device on that GPU. Lift unavailable (Backend=directml uses DirectML).",
 				        cuda_luid.LowPart != 0 || cuda_luid.HighPart != 0 ? "matches no DXGI adapter"
 				                                                           : "unavailable");
+				return false;
 			}
 		}
 		HRESULT hr = D3D11CreateDevice(cuda_adapter, cuda_adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN
