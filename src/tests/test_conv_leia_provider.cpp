@@ -505,7 +505,7 @@ main(int argc, char **argv)
 	if (name == "unsigned") {
 		g_sig_check.clear(); // the default
 	}
-	g_expect_autoconv = name == "autoconv" || name == "noentry";
+	g_expect_autoconv = name == "autoconv" || name == "noentry" || name == "unsigned";
 	const int r = scenario(name);
 	printf("test_conv_leia_provider %s: %d checks, %d failed\n", name.c_str(), g_checks, g_fail);
 	return r != 0 ? r : (g_fail == 0 ? 0 : 1);

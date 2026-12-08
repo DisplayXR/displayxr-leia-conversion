@@ -114,6 +114,7 @@ test_policy(void)
 #include "monocypher-ed25519.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -123,7 +124,7 @@ test_policy(void)
  *
  */
 
-static char g_root[1024];
+static char g_root[PATH_MAX];
 
 struct key
 {
@@ -192,7 +193,7 @@ make_lib(const char *path, uint8_t salt, uint8_t *bytes, size_t n)
 static void
 sign_dir(const char *dir, const char *manifest, const struct key *k)
 {
-	char p[1200];
+	char p[PATH_MAX + 128];
 	path_join(p, sizeof(p), dir, LEIA_SIG_MANIFEST);
 	write_file(p, manifest, strlen(manifest));
 	uint8_t sig[64];
@@ -257,7 +258,7 @@ test_manifest(void)
 	memcpy(keys_ab[1], ka.pk, 32);
 	memcpy(keys_b[0], kb.pk, 32);
 
-	char rt[1100], lib[1200], other[1200], p[1200];
+	char rt[PATH_MAX + 64], lib[PATH_MAX + 128], other[PATH_MAX + 128], p[PATH_MAX + 128];
 	path_join(rt, sizeof(rt), g_root, "rt");
 	mkdir_ok(rt, 0755);
 	path_join(lib, sizeof(lib), rt, "libNeurD.so");
@@ -312,7 +313,7 @@ test_manifest(void)
 
 	// Edited manifest (the modified file's hash written in), signature unchanged.
 	{
-		char edited[1024];
+		char edited[2048];
 		snprintf(edited, sizeof(edited), "%s", manifest);
 		char *line = strstr(edited, "  libNeurD.so\n") - 128;
 		line[0] = line[0] == 'a' ? 'b' : 'a';
@@ -329,7 +330,7 @@ test_manifest(void)
 
 	// The signature: missing, short, long, empty, then a missing manifest.
 	{
-		char sp[1200];
+		char sp[PATH_MAX + 128];
 		path_join(sp, sizeof(sp), rt, LEIA_SIG_MANIFEST_SIG);
 		uint8_t sig[65];
 		CHECK(read_file(sp, sig, sizeof(sig)) == 64);
@@ -359,7 +360,7 @@ test_manifest(void)
 
 	// Symlinks: the file checked is the file loaded (the target), against ITS manifest.
 	{
-		char links[1100], evil[1100], ln[1200], elib[1200];
+		char links[PATH_MAX + 64], evil[PATH_MAX + 64], ln[PATH_MAX + 128], elib[PATH_MAX + 128];
 		path_join(links, sizeof(links), g_root, "links");
 		mkdir_ok(links, 0755);
 		path_join(ln, sizeof(ln), links, "libNeurD.so");
@@ -373,14 +374,14 @@ test_manifest(void)
 		mkdir_ok(evil, 0755);
 		path_join(elib, sizeof(elib), evil, "libNeurD.so");
 		write_file(elib, bytes, sizeof(bytes)); // the same bytes, but no manifest next to it
-		char rln[1200];
+		char rln[PATH_MAX + 128];
 		path_join(rln, sizeof(rln), rt, "libLinked.so");
 		unlink(rln);
 		CHECK(symlink(elib, rln) == 0);
 		CHECK(check(rln, keys_a, 1, &r) == LEIA_SIG_UNSIGNED);
 		CHECK(strstr(r.resolved, "/evil/libNeurD.so") != NULL);
 		// A symlinked directory component resolves too.
-		char dl[1100], via[1200];
+		char dl[PATH_MAX + 64], via[PATH_MAX + 128];
 		path_join(dl, sizeof(dl), g_root, "dirlink");
 		unlink(dl);
 		CHECK(symlink(rt, dl) == 0);
@@ -424,7 +425,7 @@ test_manifest(void)
 static void
 rm_tree(const char *dir)
 {
-	char cmd[1200];
+	char cmd[2 * PATH_MAX + 64];
 	snprintf(cmd, sizeof(cmd), "chmod -R u+rwx '%s' 2>/dev/null; rm -rf '%s'", dir, dir);
 	if (system(cmd) != 0) {
 		fprintf(stderr, "note: could not remove %s\n", dir);
@@ -493,7 +494,8 @@ main(int argc, char **argv)
 		return 1;
 	}
 	// realpath: the reports carry resolved paths (macOS: /var -> /private/var).
-	char real_root[1024];
+	// PATH_MAX bytes: glibc's _FORTIFY_SOURCE aborts on a smaller buffer.
+	char real_root[PATH_MAX];
 	if (realpath(g_root, real_root) != NULL) {
 		snprintf(g_root, sizeof(g_root), "%s", real_root);
 	}

@@ -367,7 +367,7 @@ leia_sig_check_posix(const char *path,
 	// The file hashed below is the one the location check looked at.
 	if (lstat(resolved, &pst) != 0 || pst.st_dev != fst.st_dev || pst.st_ino != fst.st_ino) {
 		out->location_ok = false;
-		snprintf(out->location_why, sizeof(out->location_why), "%s changed while it was checked", resolved);
+		snprintf(out->location_why, sizeof(out->location_why), "%.160s changed while it was checked", resolved);
 	}
 
 	size_t manifest_size = 0, sig_size = 0;
