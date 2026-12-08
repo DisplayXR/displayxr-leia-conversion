@@ -93,6 +93,7 @@ and its version resource.
 | licence activation needs the network | `FAILED` | `NETWORK` | yes (the runtime's backoff retries) |
 | licence refused | `UNLICENSED` | `LICENCE` | no |
 | found but unloadable / no entry point | `FAILED` | `LOAD` | yes when a new file can fix it |
+| refused by the signature check ([below](#signature-check-before-load)) | `FAILED` | `LOAD` | yes — a signed install replaces the file |
 | `Enable=0` | `DISABLED` | | |
 | the provider's D3D11 device was lost | `FAILED` | `DEVICE_LOST` | yes (re-warm re-creates it) |
 
@@ -104,6 +105,61 @@ the ADR-045 platform state: `PLATFORM_ABSENT` (no module), `INCOMPATIBLE` (too o
 activation thread of its own) and then creates the provider's device. NeurD's initialisation (the
 licence check, the model load — seconds) cannot be interrupted; `is_cancelled` is honoured before
 and after it. `evict` is a no-op (NeurD is never de-initialised: a reload re-runs licensing).
+
+## Signature check before load
+
+The provider verifies the module's file **before it loads it**, then loads that same file. The
+module also checks itself during its initialisation, but a modified copy can drop that check; once
+the file the provider maps is verified, the module's own checks of its plug-ins can be trusted
+again. Code: `src/leia_neurd_sig.{h,c}` (policy, Linux), `src/leia_neurd_sig_win.c` (Windows).
+
+**Windows.** Authenticode, offline (`WinVerifyTrust`, no revocation fetch). `NeurD.dll` is opened
+without write or delete sharing, checked through that handle, and the handle's final path is
+loaded while the handle is still open. A valid chain is not enough: the signing certificate's
+organisation must be `Leia, Inc.` and an issuing CA's public key must match a pin in
+`kLeiaIssuerPins` (DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1 today). Every Windows
+release of the module since 0.4.0 is signed this way, and the provider refuses anything older than
+0.4.6 by default, so the check is **enforced** in `auto`.
+
+**Linux.** The module's packages carry `SIGNATURES` next to `libNeurD.so`, one
+`<sha512-hex>  <file name>` line per signed file (as `sha512sum` writes it), and `SIGNATURES.sig`,
+a 64-byte pure Ed25519 signature (RFC 8032, what `openssl pkeyutl -sign -rawin` produces) over the
+manifest. The provider resolves the path (links followed), checks the signature against the keys
+in `kLeiaNeurdPublicKeys` (a list, so a key can be rotated), hashes the library from an open file
+descriptor and compares. Ed25519 and SHA-512 come from the vendored Monocypher
+(`third_party/monocypher`, no OpenSSL). The verdict only means something if nobody but root can
+change the directory, so enforcement also requires the library and every directory up to `/` to
+be owned by root and not group- or world-writable. That is also what keeps the checked file the
+loaded one. Loading through `/proc/self/fd/N` instead would break the module, which finds its
+bundled libraries through `RUNPATH $ORIGIN`.
+
+**Which releases are enforced (Linux).** Every module release published so far is unsigned on
+Linux, so refusing unsigned files outright would break every current Linux user. In `auto`:
+
+| Candidate | Policy |
+|---|---|
+| carries `SIGNATURES` or `SIGNATURES.sig` (either one) | **enforce** |
+| unsigned, version at or above `LEIA_NEURD_MIN_SIGNED_VERSION_LINUX` | **enforce** |
+| unsigned, version unknown or untrusted, and that constant is set | **enforce** |
+| unsigned, older than that constant, or the constant is unset | **audit**: one WARN, then load |
+
+`LEIA_NEURD_MIN_SIGNED_VERSION_LINUX` (in `src/leia_neurd_sig.h`) is the first module release whose
+Linux packages carry the SHA-512 manifest. It is **unset (0) until that release exists**, which
+leaves unsigned files audited. The version comes from the install's `VERSION.txt`, the same file
+the version floor reads before the load, and it counts only when that file and the library's
+directory pass the root-owned check. So deleting `SIGNATURES` from a new install does not
+downgrade it to audit, and neither does a `VERSION.txt` edited in a user-writable directory. The
+`.deb`'s dpkg record was the other candidate; it was not used because it describes the package's
+directory only, not a library found through `NeurDPath`, `NEURD_PATH` or `LD_LIBRARY_PATH`, and
+does not exist for an unpacked runtime.
+
+A refused file is never loaded. One WARN names its path and the reason (not signed, edited
+manifest, another key, not listed, modified, not in a root-owned directory), and the state reports
+`FAILED` / `LOAD` with the detail "The Leia conversion runtime failed its signature check".
+
+**`SignatureCheck` setting.** `auto` (default, the rules above), `enforce` (refuse anything not
+verified, whatever its version), or `audit` (development only: verify, WARN, load anyway). There
+is no value that skips the check: every load logs its outcome.
 
 ## Licence class
 
@@ -137,13 +193,14 @@ displayxr-cli conv unset leia-conversion Backend
 |---|---|
 | `Enable` | `0` turns the provider off (`DISABLED`) |
 | `NeurDPath` | absolute path of the module DLL; when set it is the **only** place looked at |
+| `SignatureCheck` | `auto` (default) \| `enforce` \| `audit`: the module's signature check before it is loaded ([above](#signature-check-before-load)); `audit` is for development only |
 | `MinVersion`, `Backend`, `VideoModel`, `InteractiveMin` (Windows only), `Scale` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (process-wide; the first warm in a host decides) |
 | `ViewGain`, `YGain`, `ZGain`, `ConvGain`, `DepthGain`, `Dilate`, `OffAxis`, `ReliefDepthM`, `MetricReliefMaxM` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (snapshotted per stream) |
 | `TimingLog` (Linux only) | seconds between per-stage timing lines of each stream (pack, NeurD, write, time outside the provider); `0` (default) = off |
 | `LogFile` (Linux only) | absolute path; the provider's log lines, `TimingLog`'s included, are also appended there. On Linux the host's log sink never reaches a provider, so its lines otherwise go only to the host's stderr. Read once, when the host loads the provider |
 
 Types, defaults and the accepted words are in the table `g_settings` in `src/leia_conv_plugin.cpp`
-(16 keys on Windows, 17 on Linux); keep it in step with the modules' `read_knobs` and this table.
+(17 keys on Windows, 18 on Linux); keep it in step with the modules' `read_knobs` and this table.
 
 ## Registration
 
@@ -218,7 +275,9 @@ encrypted models at install; NeurD's own loader falls back to the same directory
 `NEURD_PATH`, each `LD_LIBRARY_PATH` directory, then the per-user root
 `${XDG_DATA_HOME:-~/.local/share}/LeiaInc/NeurD-Runtime` (an unpacked runtime, for
 development). The install's `VERSION.txt` (NeurD's install rules
-write it next to the library) is the pre-load version, the VERSIONINFO twin; the
+write it next to the library) is the pre-load version, the VERSIONINFO twin. The library is
+verified against its signed `SIGNATURES` before the load ([Signature check before
+load](#signature-check-before-load)); the
 `MinVersion` floor (0.4.6) applies before and after the load. The licence class
 comes from NeurD's own `License:` log line, as on Windows; the
 `LICENSED_LOCAL_INSTALL` flag follows the same rule (#510).
@@ -251,7 +310,7 @@ you pass `--allow-no-look-around`. It `Replaces` and `Breaks` the `displayxr-lei
 shipped the same two files ([installer.md](installer.md#linux-the-deb)).
 
 **Settings** (`<id>.settings.json` / the manifest `settings` object /
-`DXR_CONV_LEIA_CONVERSION_<KEY>`): `Enable`, `NeurDPath`, `Backend`
+`DXR_CONV_LEIA_CONVERSION_<KEY>`): `Enable`, `NeurDPath`, `SignatureCheck`, `Backend`
 (`auto` / `openvino` / `cuda`), `Scale` (default **1080p** here: NeurD renders the
 views at the autoscaled size, and a smaller frame costs a CPU resample back up),
 `DepthGain`, `Dilate`, `ConvGain`, `MinVersion`, `VideoModel`, and the Windows

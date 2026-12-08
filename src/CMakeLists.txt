@@ -50,6 +50,41 @@ endif()
 add_test(NAME test_lift_viewpoint COMMAND test_lift_viewpoint)
 add_test(NAME test_lift_depth COMMAND test_lift_depth)
 
+# --- NeurD signature check (leia_neurd_sig.h): every lane ---------------------
+# The policy everywhere; the Linux manifest check (Ed25519 + SHA-512 from the
+# vendored Monocypher, third_party/monocypher) on POSIX; the Authenticode check
+# on Windows. Linked into the provider; the test runs on every lane.
+set(LEIA_MONOCYPHER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/monocypher/src")
+if(WIN32)
+    add_library(leia_neurd_sig STATIC leia_neurd_sig.c leia_neurd_sig_win.c leia_neurd_sig.h)
+    target_link_libraries(leia_neurd_sig PUBLIC wintrust crypt32)
+else()
+    add_library(leia_neurd_sig STATIC leia_neurd_sig.c leia_neurd_sig.h
+        "${LEIA_MONOCYPHER_DIR}/monocypher.c"
+        "${LEIA_MONOCYPHER_DIR}/optional/monocypher-ed25519.c")
+    target_include_directories(leia_neurd_sig PRIVATE "${LEIA_MONOCYPHER_DIR}" "${LEIA_MONOCYPHER_DIR}/optional")
+endif()
+target_include_directories(leia_neurd_sig PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(leia_neurd_sig PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+
+add_executable(test_neurd_sig tests/test_neurd_sig.c)
+target_link_libraries(test_neurd_sig PRIVATE leia_neurd_sig)
+if(NOT WIN32)
+    target_include_directories(test_neurd_sig PRIVATE "${LEIA_MONOCYPHER_DIR}" "${LEIA_MONOCYPHER_DIR}/optional")
+endif()
+add_test(NAME test_neurd_sig COMMAND test_neurd_sig)
+# Format interop with the signer NeurD's packaging uses: an OpenSSL-made key
+# signs a sha512sum manifest with `openssl pkeyutl -sign -rawin`, and the check
+# accepts it (and refuses a modified file). Needs openssl >= 3 and sha512sum.
+find_program(LEIA_OPENSSL openssl)
+find_program(LEIA_SHA512SUM NAMES sha512sum gsha512sum)
+if(NOT WIN32 AND LEIA_OPENSSL AND LEIA_SHA512SUM)
+    add_test(NAME test_neurd_sig_openssl
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/neurd_sig_openssl.sh"
+                $<TARGET_FILE:test_neurd_sig> "${LEIA_OPENSSL}" "${LEIA_SHA512SUM}")
+    set_tests_properties(test_neurd_sig_openssl PROPERTIES PASS_REGULAR_EXPRESSION "PASS openssl interop")
+endif()
+
 if(DXR_CONV_PURE_TESTS_ONLY)
     message(STATUS "Leia conversion provider: DXR_CONV_PURE_TESTS_ONLY - the provider binary is NOT built")
     return()
@@ -145,7 +180,7 @@ if(NOT WIN32)
     leia_conv_configure_posix(DisplayXR-LeiaConversion)
     # aux_util / aux_os linked statically and kept local by the version script
     # (the runtime's own POSIX conversion providers do the same).
-    target_link_libraries(DisplayXR-LeiaConversion PRIVATE xrt-interfaces aux_util aux_os ${CMAKE_DL_LIBS})
+    target_link_libraries(DisplayXR-LeiaConversion PRIVATE xrt-interfaces aux_util aux_os leia_neurd_sig ${CMAKE_DL_LIBS})
     set_target_properties(DisplayXR-LeiaConversion PROPERTIES
         OUTPUT_NAME "DisplayXR-LeiaConversion"
         PREFIX ""
@@ -205,7 +240,7 @@ if(NOT WIN32)
             COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
                     --list-settings)
         set_tests_properties(test_conv_leia_posix_settings PROPERTIES
-            PASS_REGULAR_EXPRESSION "settings: 17 declared")
+            PASS_REGULAR_EXPRESSION "settings: 18 declared")
         # The function-table guard (neurd_table_has): a fake 0.5.0 libNeurD.so whose
         # table ends right before a PROT_NONE page. The provider must reach READY
         # without reading past the table and take convert_stream_cpu_ex ONLY when
@@ -238,6 +273,31 @@ if(NOT WIN32)
                 set_tests_properties(test_conv_leia_posix_table_${_v} PROPERTIES
                     PASS_REGULAR_EXPRESSION "${_want}")
             endforeach()
+            # The signature gate end to end (leia_neurd_sig.h). The fake library is
+            # unsigned and lives in the build tree (not root-owned):
+            #  - auto, no manifest: audited (one WARN), loaded: the table tests above;
+            #  - SignatureCheck=enforce: refused before dlopen, FAILED(LOAD);
+            #  - auto with a manifest next to it (an empty SIGNATURES, no signature):
+            #    enforced, so refused, although the same library loads without it.
+            add_test(NAME test_conv_leia_posix_sig_enforce
+                COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
+                        --neurd-path $<TARGET_FILE:conv_leia_fake_neurd_full_sized>
+                        --set SignatureCheck=enforce --expect refused)
+            set(_lc_signed_dir "${CMAKE_CURRENT_BINARY_DIR}/fake_neurd/with_manifest")
+            add_custom_command(TARGET conv_leia_fake_neurd_full_sized POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${_lc_signed_dir}"
+                COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:conv_leia_fake_neurd_full_sized>
+                        "${_lc_signed_dir}/libNeurD.so"
+                COMMAND ${CMAKE_COMMAND} -E touch "${_lc_signed_dir}/SIGNATURES"
+                VERBATIM)
+            add_test(NAME test_conv_leia_posix_sig_manifest
+                COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
+                        --neurd-path "${_lc_signed_dir}/libNeurD.so" --expect refused)
+            add_test(NAME test_conv_leia_posix_sig_audit
+                COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
+                        --neurd-path "${_lc_signed_dir}/libNeurD.so" --set SignatureCheck=audit --expect ready)
+            set_tests_properties(test_conv_leia_posix_sig_audit PROPERTIES
+                PASS_REGULAR_EXPRESSION "CPU transport: convert_stream_cpu_ex, look-around")
         endif()
     else()
         message(STATUS "Leia conversion provider: stb not found next to the runtime headers - harness not built")
@@ -305,6 +365,7 @@ target_link_libraries(DisplayXR-LeiaConversion PRIVATE
     xrt-interfaces
     aux_util
     aux_os
+    leia_neurd_sig
     d3d11 dxgi d3dcompiler version advapi32)
 add_dependencies(DisplayXR-LeiaConversion ${RUNTIME_TARGET})
 set_target_properties(DisplayXR-LeiaConversion PROPERTIES
@@ -325,11 +386,11 @@ install(
 # — no registry, no runtime DLL (the runtime's sim_conversion_static pattern).
 add_library(leia_conversion_static OBJECT ${LEIA_CONV_SOURCES})
 leia_conv_configure(leia_conversion_static)
-target_link_libraries(leia_conversion_static PUBLIC xrt-interfaces aux_util aux_os)
+target_link_libraries(leia_conversion_static PUBLIC xrt-interfaces aux_util aux_os leia_neurd_sig)
 
 add_executable(test_conv_leia_provider tests/test_conv_leia_provider.cpp $<TARGET_OBJECTS:leia_conversion_static>)
 target_link_libraries(test_conv_leia_provider PRIVATE
-    xrt-interfaces aux_util aux_os d3d11 dxgi d3dcompiler version advapi32)
+    xrt-interfaces aux_util aux_os leia_neurd_sig d3d11 dxgi d3dcompiler version advapi32)
 set_target_properties(test_conv_leia_provider PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 # Fake conversion modules (a DLL named NeurD.dll with a VERSIONINFO and no
@@ -363,5 +424,7 @@ add_test(NAME test_conv_leia_provider_noentry
     COMMAND test_conv_leia_provider noentry "$<SHELL_PATH:$<TARGET_FILE:leia_conv_fake_noentry>>")
 add_test(NAME test_conv_leia_provider_autoconv
     COMMAND test_conv_leia_provider autoconv "$<SHELL_PATH:$<TARGET_FILE:leia_conv_fake_autoconv>>")
+add_test(NAME test_conv_leia_provider_unsigned
+    COMMAND test_conv_leia_provider unsigned "$<SHELL_PATH:$<TARGET_FILE:leia_conv_fake_noentry>>")
 add_test(NAME test_conv_leia_provider_disabled
     COMMAND test_conv_leia_provider disabled "$<SHELL_PATH:$<TARGET_FILE:leia_conv_fake_noentry>>")

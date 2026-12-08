@@ -53,6 +53,13 @@
  *    must be atomic across streams: one process-wide mutex serialises every
  *    NeurD call and every use of NeurD's immediate context.
  *
+ *  - Verified before it is mapped (leia_neurd_sig.h): NeurD.dll is opened
+ *    without write / delete sharing, its Authenticode signature is checked
+ *    through that handle (Leia's organisation and pinned issuing CA), and the
+ *    file the handle names is loaded while the handle is still held. The
+ *    SignatureCheck setting: auto (= enforce on Windows; every NeurD release
+ *    for Windows is signed) | enforce | audit (development: WARN, load).
+ *
  *  - Never throws, never blocks the caller on activation; errors return false
  *    with a WARN once per site.
  */
@@ -68,6 +75,7 @@
 
 #include "leia_lift_depth.h"
 #include "leia_lift_viewpoint.h"
+#include "leia_neurd_sig.h"
 #include "util/u_logging.h"
 
 #include <windows.h>
@@ -314,6 +322,7 @@ struct knobs
 	                          //!< (default 0.08): relative relief, metres
 	float metric_relief_max_m; //!< DXR_LEIA_LIFT_METRIC_RELIEF_MAX_M /
 	                           //!< MetricReliefMaxM (default 0.3), metres
+	enum leia_sig_mode sig_mode; //!< SignatureCheck (provider setting only): auto | enforce | audit
 	knob_src src_backend, src_scale, src_view_gain, src_conv_gain, src_interactive_min, src_min_version,
 	    src_video_model, src_depth_gain, src_dilate, src_y_gain, src_z_gain, src_offaxis, src_relief,
 	    src_metric_relief;
@@ -722,6 +731,15 @@ read_knobs()
 		}
 	}
 
+	// Provider setting only (no environment variable, no registry knob): the
+	// check before NeurD.dll is mapped. Unknown words keep auto.
+	k.sig_mode = LEIA_SIG_MODE_AUTO;
+	if (g_setting_reader != nullptr && setting_lookup("SignatureCheck", v, sizeof(v)) &&
+	    !leia_sig_parse_mode(v, &k.sig_mode)) {
+		U_LOG_W("Leia lift: SignatureCheck='%s' not recognised (auto | enforce | audit) — using auto", v);
+		k.sig_mode = LEIA_SIG_MODE_AUTO;
+	}
+
 	if (reg != nullptr) {
 		RegCloseKey(reg);
 	}
@@ -1082,6 +1100,88 @@ note_failure(uint32_t kind, const char *fmt, ...)
 	va_end(ap);
 }
 
+/*!
+ * Verify NeurD.dll before it is mapped (leia_neurd_sig.h). Opens @p path
+ * without write or delete sharing (nobody can replace or rename it, or a
+ * parent directory, while @p out_hold is open), checks the Authenticode
+ * signature through that handle, and names the file to load in
+ * @p out_load_path: the handle's final path, so the file checked is the file
+ * loaded. The caller closes @p out_hold after LoadLibrary. False = refused
+ * (or unreadable); each distinct outcome per path is logged once.
+ */
+bool
+neurd_signature_gate(const char *path, enum leia_sig_mode mode, HANDLE *out_hold, std::wstring *out_load_path)
+{
+	*out_hold = INVALID_HANDLE_VALUE;
+	out_load_path->clear();
+	HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	wchar_t final_w[MAX_PATH * 2] = {};
+	DWORD n = h != INVALID_HANDLE_VALUE
+	              ? GetFinalPathNameByHandleW(h, final_w, (DWORD)(sizeof(final_w) / sizeof(final_w[0])),
+	                                          FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)
+	              : 0;
+	std::wstring load;
+	if (n > 0 && n < sizeof(final_w) / sizeof(final_w[0])) {
+		load = final_w;
+		// "\\?\C:\..." -> "C:\..." ("\\?\UNC\server\share" -> "\\server\share")
+		if (load.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+			load = L"\\\\" + load.substr(8);
+		} else if (load.rfind(L"\\\\?\\", 0) == 0) {
+			load = load.substr(4);
+		}
+	}
+	char load_utf8[MAX_PATH * 4] = {};
+	if (!load.empty()) {
+		WideCharToMultiByte(CP_UTF8, 0, load.c_str(), -1, load_utf8, (int)sizeof(load_utf8), nullptr, nullptr);
+	}
+
+	enum leia_sig_status status = LEIA_SIG_IO_ERROR;
+	char signer[128] = {};
+	long wvt = 0;
+	if (h != INVALID_HANDLE_VALUE && load_utf8[0] != '\0') {
+		status = leia_sig_check_win(load_utf8, h, signer, sizeof(signer), &wvt);
+	}
+	const char *why = "";
+	const enum leia_sig_policy policy = leia_sig_decide(mode, true, false, false, 0, 0, &why);
+	const bool admit = leia_sig_admit(policy, status) && !load.empty();
+
+	static std::mutex warned_mtx;
+	static std::string warned;
+	char key[MAX_PATH * 4 + 32];
+	snprintf(key, sizeof(key), "%s|%d|%d", load_utf8[0] != '\0' ? load_utf8 : path, (int)status, (int)policy);
+	bool first = false;
+	{
+		std::lock_guard<std::mutex> lk(warned_mtx);
+		first = warned != key;
+		warned = key;
+	}
+	const char *shown = load_utf8[0] != '\0' ? load_utf8 : path;
+	if (first) {
+		if (!admit) {
+			U_LOG_W("Leia lift: REFUSED NeurD.dll at %s: %s (WinVerifyTrust 0x%08lx%s%s; policy: enforce, because "
+			        "%s). Install the Leia conversion runtime from its signed installer; for development only, "
+			        "SignatureCheck=audit loads it anyway",
+			        shown, leia_sig_status_str(status), (unsigned long)wvt, signer[0] != '\0' ? ", signer " : "",
+			        signer, why);
+		} else if (status != LEIA_SIG_OK) {
+			U_LOG_W("Leia lift: NeurD.dll at %s is NOT verified: %s (WinVerifyTrust 0x%08lx); loading it anyway "
+			        "(policy: audit, because %s)",
+			        shown, leia_sig_status_str(status), (unsigned long)wvt, why);
+		} else {
+			U_LOG_W("Leia lift: NeurD.dll at %s verified (Authenticode, %s)", shown, signer);
+		}
+	}
+	if (!admit) {
+		if (h != INVALID_HANDLE_VALUE) {
+			CloseHandle(h);
+		}
+		return false;
+	}
+	*out_hold = h;
+	*out_load_path = load;
+	return true;
+}
+
 void
 neurd_log_cb(const char *msg, int size)
 {
@@ -1421,9 +1521,22 @@ activation_worker()
 				g.worker_running.store(false);
 				return;
 			}
-			HMODULE lib = LoadLibraryExA(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+			// Verified before it is mapped; the checked file is the one loaded.
+			HANDLE hold = INVALID_HANDLE_VALUE;
+			std::wstring load_path;
+			if (!neurd_signature_gate(path, g.k0.sig_mode, &hold, &load_path)) {
+				mark_file_failure(path, nullptr);
+				note_failure(LEIA_LIFT_MODULE_LOAD_FAILED,
+				             "The Leia conversion runtime failed its signature check");
+				g.state.store(G_FAILED);
+				g.worker_running.store(false);
+				return;
+			}
+			HMODULE lib = LoadLibraryExW(load_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+			const unsigned long load_err = lib == nullptr ? (unsigned long)GetLastError() : 0ul;
+			CloseHandle(hold);
 			if (lib == nullptr) {
-				const unsigned long err = (unsigned long)GetLastError();
+				const unsigned long err = load_err;
 				U_LOG_W("Leia lift: NeurD.dll found at %s (%s) but LoadLibrary failed (err %lu) — lift "
 				        "unavailable; re-checked when the file changes",
 				        path, where, err);

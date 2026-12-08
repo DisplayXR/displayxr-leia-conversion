@@ -11,3 +11,13 @@ under src/drv_leia) and moved here unchanged in licence.
 
 NeurD is a separate Leia product with its own licence. This repository contains
 no NeurD code, headers, binaries or models.
+
+Third-party software
+--------------------
+
+Monocypher 4.0.2 (https://monocypher.org), in third_party/monocypher and
+compiled into the Linux provider (DisplayXR-LeiaConversion.so) for the
+signature check of the Leia conversion runtime: Ed25519 and SHA-512.
+Copyright (c) 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni.
+Dual-licensed BSD-2-Clause or CC0-1.0; see third_party/monocypher/LICENCE.md.
+The Windows provider does not contain it.

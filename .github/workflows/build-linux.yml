@@ -4,8 +4,10 @@
 # Linux CI for the Leia conversion provider (DisplayXR-LeiaConversion.so, CPU
 # transport).
 #
-#   Pure        the pure layers and their tests. No runtime, no NeurD headers, no
-#               secret: the one job a fork PR can run in full.
+#   Pure        the pure layers and their tests (the NeurD signature check and
+#               its OpenSSL interop included), the vendored Monocypher against
+#               its pinned tarball. No runtime, no NeurD headers, no secret: the
+#               one job a fork PR can run in full.
 #   Build       the provider on Ubuntu 22.04 / 24.04 / 26.04 containers against
 #               the pinned runtime and the private NeurD headers; every ctest
 #               (ABSENT / DISABLED gates, describe_settings, the NeurD
@@ -64,7 +66,9 @@ jobs:
       - name: Pure layers + tests
         run: ./scripts/build-linux.sh --pure
       - name: Script lint
-        run: shellcheck --severity=warning scripts/*.sh
+        run: shellcheck --severity=warning scripts/*.sh src/tests/*.sh
+      - name: Vendored Monocypher matches its pinned tarball
+        run: ./scripts/vendor-monocypher.sh --check
       - name: Catalog manifest is valid JSON
         run: python3 -c 'import json,sys; json.load(open(sys.argv[1]))' catalog/leia-conversion.json
 

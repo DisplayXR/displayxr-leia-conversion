@@ -9,7 +9,7 @@
  *
  *   conv_leia_harness --provider <DisplayXR-LeiaConversion.so>
  *                     [--neurd-path <libNeurD.so | dir>] [--enable 0|1]
- *                     [--set KEY=VALUE]... [--expect absent|disabled|ready]
+ *                     [--set KEY=VALUE]... [--expect absent|disabled|ready|refused]
  *                     [--input <image>] [--out <views.png>] [--frames N]
  *                     [--convergence <rel 0..1 | -1 = auto>] [--strength S]
  *                     [--eye-x X[,X...]] [--eye-y Y] [--eye-z Z] [--rect WxH | --no-rect]
@@ -363,6 +363,16 @@ main(int argc, char **argv)
 		iface->describe_cap(inst, i, &c, NULL);
 		printf("cap %u after warm: flags=0x%x licence=%u commercial_ok=%u backend=%s version=%s outputs=0x%x\n", i,
 		       c.flags, c.licence_class, c.commercial_ok, c.backend, c.model_version, c.outputs);
+	}
+	if (expect != NULL && strcmp(expect, "refused") == 0) {
+		// The library failed its signature check under enforcement: not loaded,
+		// FAILED(LOAD), retryable (a reinstall can fix it), and the detail says why.
+		const bool ok = wr != XRT_SUCCESS && st.state == XRT_CONV_STATE_FAILED &&
+		                st.failure_reason == XRT_CONV_FAIL_LOAD && st.retryable &&
+		                strstr(st.detail, "signature") != NULL;
+		iface->destroy(inst);
+		printf("%s\n", ok ? "PASS refused" : "FAIL refused");
+		return ok ? 0 : 1;
 	}
 	if (wr != XRT_SUCCESS) {
 		iface->destroy(inst);

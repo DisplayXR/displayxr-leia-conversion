@@ -1623,6 +1623,9 @@ const struct xrt_component_setting_desc g_settings[] = {
      "version its header says introduced it"},
 #endif
     {"MinVersion", XRT_COMPONENT_SETTING_TYPE_STRING, "0.4.6", "x.y.z: a Leia conversion runtime older than this is refused"},
+    {"SignatureCheck", XRT_COMPONENT_SETTING_TYPE_ENUM, "auto",
+     "auto | enforce | audit (the Leia conversion runtime's signature is checked before it is loaded; audit, for "
+     "development only, loads an unverified one after a warning)"},
     {"VideoModel", XRT_COMPONENT_SETTING_TYPE_ENUM, "fast", "fast | metric (the video streams' depth model)"},
     {"ViewGain", XRT_COMPONENT_SETTING_TYPE_FLOAT, "1.0", "0..10: horizontal viewpoint gain"},
     {"YGain", XRT_COMPONENT_SETTING_TYPE_FLOAT, "1.0", "0..10: vertical viewpoint gain"},
