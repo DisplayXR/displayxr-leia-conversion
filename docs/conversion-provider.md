@@ -196,7 +196,7 @@ displayxr-cli conv unset leia-conversion Backend
 | `SignatureCheck` | `auto` (default) \| `enforce` \| `audit`: the module's signature check before it is loaded ([above](#signature-check-before-load)); `audit` is for development only |
 | `MinVersion`, `Backend`, `VideoModel`, `InteractiveMin` (Windows only), `Scale` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (process-wide; the first warm in a host decides) |
 | `ViewGain`, `YGain`, `ZGain`, `ConvGain`, `DepthGain`, `Dilate`, `OffAxis`, `ReliefDepthM`, `MetricReliefMaxM` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (snapshotted per stream) |
-| `TimingLog` (Linux only) | seconds between per-stage timing lines of each stream (pack, NeurD, write, time outside the provider); `0` (default) = off |
+| `TimingLog` (Linux only) | seconds between per-stage timing lines of each stream (pack, NeurD, write, time outside the provider); on the off-axis GPU lane also a line per stream with where the screen plane sat (mm behind the nearest relief plane: mean, min, max) and the convergence NeurD reported, which moves the plane under AUTO; `0` (default) = off |
 | `LogFile` (Linux only) | absolute path; the provider's log lines, `TimingLog`'s included, are also appended there. On Linux the host's log sink never reaches a provider, so its lines otherwise go only to the host's stderr. Read once, when the host loads the provider |
 
 Types, defaults and the accepted words are in the table `g_settings` in `src/leia_conv_plugin.cpp`

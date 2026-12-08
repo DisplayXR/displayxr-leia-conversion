@@ -801,6 +801,12 @@ struct lift_stream
 	uint32_t vp_logged = ~0u;   //!< viewpoint contract last logged
 	bool depth_valid = false;   //!< depth_out describes the last convert's depth
 	struct leia_lift_neurd_depth depth_out = {};
+	// TimingLog diagnostics (plane_record): where the off-axis screen plane sat over the window.
+	uint64_t plane_window_ns = 0;
+	uint32_t plane_n = 0;
+	float plane_min_mm = 0.0f, plane_max_mm = 0.0f, plane_sum_mm = 0.0f, plane_relief_mm = 0.0f;
+	float nd_conv_min = 0.0f, nd_conv_max = 0.0f;
+	bool plane_auto = false;
 };
 
 struct leia_lift_neurd
@@ -1295,6 +1301,63 @@ log_camera(lift_stream *s,
 	                         : "the runtime passed no rect-relative viewpoint policy / rect size");
 }
 
+//! TimingLog setting (seconds between diagnostic lines; 0 = off), read once.
+int64_t
+plane_log_period_s()
+{
+	static const int64_t period = [] {
+		char v[16] = {};
+		if (!setting_lookup("TimingLog", v, sizeof(v))) {
+			return (int64_t)0;
+		}
+		char *end = nullptr;
+		const long n = strtol(v, &end, 10);
+		return (end != v && n >= 0 && n <= 3600) ? (int64_t)n : (int64_t)0;
+	}();
+	return period;
+}
+
+/*!
+ * TimingLog diagnostics of the off-axis camera: every TimingLog seconds, one line
+ * per stream with where the screen plane sat (mm behind the nearest relief plane:
+ * min / mean / max over the window) and the convergence NeurD reported for the
+ * frames (it anchors the AUTO plane). A plane that moves over the window is
+ * auto-convergence at work; a fixed one is a fixed convergence.
+ */
+void
+plane_record(lift_stream *s, bool auto_conv, const struct leia_lift_oa_screen &sc, float nd_convergence)
+{
+	const int64_t period = plane_log_period_s();
+	if (period == 0) {
+		return;
+	}
+	const float c_mm = sc.convergence_depth_m * 1000.0f;
+	const uint64_t now = now_ns();
+	if (s->plane_n == 0) {
+		s->plane_window_ns = now;
+		s->plane_min_mm = s->plane_max_mm = c_mm;
+		s->plane_sum_mm = 0.0f;
+		s->nd_conv_min = s->nd_conv_max = nd_convergence;
+	}
+	s->plane_n++;
+	s->plane_sum_mm += c_mm;
+	s->plane_min_mm = std::min(s->plane_min_mm, c_mm);
+	s->plane_max_mm = std::max(s->plane_max_mm, c_mm);
+	s->nd_conv_min = std::min(s->nd_conv_min, nd_convergence);
+	s->nd_conv_max = std::max(s->nd_conv_max, nd_convergence);
+	s->plane_relief_mm = sc.depth_scale_m * 1000.0f;
+	s->plane_auto = auto_conv;
+	if (now - s->plane_window_ns < (uint64_t)period * 1000000000ull) {
+		return;
+	}
+	U_LOG_W("Leia conversion: stream %llu off-axis plane %.1f mm behind the nearest relief plane (min %.1f, "
+	        "max %.1f; relief %.0f mm) over %u frames; NeurD convergence %.4f..%.4f (%s)",
+	        (unsigned long long)s->id, (double)(s->plane_sum_mm / (float)s->plane_n), (double)s->plane_min_mm,
+	        (double)s->plane_max_mm, (double)s->plane_relief_mm, s->plane_n, (double)s->nd_conv_min,
+	        (double)s->nd_conv_max, s->plane_auto ? "AUTO: the plane follows it" : "fixed by the app");
+	s->plane_n = 0;
+}
+
 } // namespace
 
 namespace {
@@ -1612,6 +1675,9 @@ convert_impl(struct leia_lift_neurd *lift,
 		// mid-depth: the anchor this path always had.
 		if (converted) {
 			s->auto_zero_h = auto_conv ? leia_lift_nd_legacy_zero_h(ex_info.convergence) : 0.0f;
+			if (use_oa) {
+				plane_record(s, auto_conv, sc, ex_info.convergence);
+			}
 		}
 #endif
 		g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
