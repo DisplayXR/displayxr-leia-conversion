@@ -1604,6 +1604,16 @@ convert_impl(struct leia_lift_neurd *lift,
 	log_camera(s, dp, use_oa, runtime_vp, converted && !use_oa, sc,
 	           vk ? "convert_stream_vk_ex" : "convert_stream_cpu_ex");
 	if (vk) {
+#ifdef DXR_LEIA_NEURD_HAS_CPU_EX
+		// No depth on this path, but NeurD (0.5.2 and later) reports the convergence the views
+		// were rendered with on every _vk_ex call: it anchors the next frame's off-axis AUTO
+		// screen plane, as the depth does on the CPU path, so the plane follows NeurD's
+		// auto-convergence (or NEURD_CONVERGENCE). An older runtime leaves it 0, which is
+		// mid-depth: the anchor this path always had.
+		if (converted) {
+			s->auto_zero_h = auto_conv ? leia_lift_nd_legacy_zero_h(ex_info.convergence) : 0.0f;
+		}
+#endif
 		g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
 		return true;
 	}
