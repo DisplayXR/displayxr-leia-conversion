@@ -27,10 +27,15 @@ this repo's work.
 - **Settings only through `host->get_setting`.** Never `getenv`, never an ad-hoc registry key: in
   the conversion host the environment is the service's. A new key goes in three places together:
   the module's `read_knobs`, `g_settings` in `src/leia_conv_plugin.cpp` (`describe_settings`), and
-  the table in `docs/conversion-provider.md`. The Windows test pins the count (16), the Linux
-  ctest too (17).
+  the table in `docs/conversion-provider.md`. The Windows test pins the count (17), the Linux
+  ctest too (18).
 - **Read and write boundary structs only within their `struct_size`.** The `[C]` slots answer from
   a snapshot under a short mutex, never across a module or D3D11 call.
+- **Verify NeurD before it is loaded** (`src/leia_neurd_sig.{h,c}`, `leia_neurd_sig_win.c`; the
+  policy in `docs/conversion-provider.md` § Signature check before load). Load the path the check
+  returned, never the one it was given. Public keys and CA pins only: no private key, ever. The
+  vendored Monocypher (`third_party/monocypher`) is the pinned tarball byte for byte
+  (`scripts/vendor-monocypher.sh --check`); never edit it.
 - **Don't `throw` across the ABI.** The runtime is C.
 - **There is no `.clang-format` here.** Do not run `git clang-format`: hand-match the tab style
   and do not rewrap neighbouring lines.
@@ -46,6 +51,8 @@ this repo's work.
 | `src/leia_conv_d3d11.{h,cpp}` | Windows: the provider's device, image import, sync, output blit |
 | `src/leia_conv_neurd_posix.cpp`, `leia_conv_neurd_cpu.h`, `leia_conv_cpu.{h,c}` | Linux NeurD module + CPU transport |
 | `src/leia_lift_viewpoint.{h,c}`, `leia_lift_depth.{h,c}`, `leia_conv_policy.{h,c}` | pure, host-tested everywhere |
+| `src/leia_neurd_sig.{h,c}`, `leia_neurd_sig_win.c` | NeurD's signature, checked before load: the policy, the Linux manifest check, Authenticode |
+| `third_party/monocypher/` | vendored Monocypher 4.0.2 (Ed25519 + SHA-512 for the Linux check); `scripts/vendor-monocypher.sh` |
 | `src/tests/` | pure tests; `test_conv_leia_provider.cpp` + fake `NeurD.dll` modules (Windows); `conv_leia_harness.c` + `fake_neurd.c` (Linux) |
 | `installer/` | NSIS installer, allowlist generator, the Restart Manager helper |
 | `scripts/neurd-pins.env` | the NeurD header refs: the ONE place they are written |
@@ -62,6 +69,9 @@ this repo's work.
   `NeurD_convert_stream_cpu_ex` and `NeurD_get_table_size`).
 - `DXR_CONV_MIN_RUNTIME_VERSION` (2.41.0): first runtime with the conversion ABI; the `.deb`'s
   `Depends` and the installer's notice.
+- `LEIA_NEURD_MIN_SIGNED_VERSION_LINUX` in `src/leia_neurd_sig.h`: the first NeurD release whose
+  Linux packages carry the SHA-512 signature manifest (media_sdk #666). **Unset (0) until that
+  release exists**: unsigned NeurD is then audited, not refused. Set it when the release ships.
 - `LEIA_SR_SPLIT_VERSION` in `scripts/package_deb.sh`: the first `displayxr-leia-sr` release
   without the provider. A guess until that release exists.
 

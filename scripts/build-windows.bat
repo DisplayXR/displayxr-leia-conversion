@@ -143,7 +143,7 @@ if "%TARGET%"=="build" goto :end
 
 :do_test
 echo === Tests ===
-cmake --build "%REPO%build" --config !CONFIG! --target test_conv_leia_provider test_conv_leia_policy test_conv_leia_cpu test_lift_viewpoint test_lift_depth
+cmake --build "%REPO%build" --config !CONFIG! --target test_conv_leia_provider test_conv_leia_policy test_conv_leia_cpu test_lift_viewpoint test_lift_depth test_neurd_sig
 if %ERRORLEVEL% NEQ 0 (
     echo Test build FAILED
     exit /b 1

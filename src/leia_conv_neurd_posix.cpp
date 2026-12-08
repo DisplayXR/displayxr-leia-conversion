@@ -21,6 +21,15 @@
  *    The install's VERSION.txt (written by NeurD's own install rules next to
  *    the library) is the pre-load version, the VERSIONINFO twin of Windows.
  *
+ *  - Verified before it is loaded (leia_neurd_sig.h): the resolved file is
+ *    checked against the signed SIGNATURES manifest next to it and must sit in
+ *    a root-only directory; then that same resolved path is dlopen'ed. The
+ *    SignatureCheck setting and LEIA_NEURD_MIN_SIGNED_VERSION_LINUX decide
+ *    between refusing (enforce) and one WARN then load (audit). Not
+ *    dlopen("/proc/self/fd/N"): libNeurD.so finds its bundled neighbours
+ *    through RUNPATH $ORIGIN, which would then point at /proc/self/fd. The
+ *    root-only directory is what keeps the checked file the loaded one.
+ *
  *  - One NeurD per process (NeurD's rule), loaded and initialised on the
  *    runtime's thread by warm() (manual activation; the provider never runs
  *    an activation thread). Initialised multithreaded: NeurD then runs every
@@ -48,6 +57,7 @@
 #include "leia_conv_neurd_cpu.h"
 #include "leia_lift_depth.h"
 #include "leia_lift_viewpoint.h"
+#include "leia_neurd_sig.h"
 
 #include <NeurD.h>
 
@@ -287,6 +297,8 @@ struct knobs
 	bool offaxis = true;
 	float relief_m = kDefaultReliefM;
 	float metric_relief_max_m = kDefaultMetricReliefMaxM;
+	//! SignatureCheck: auto (the policy in leia_neurd_sig.h) | enforce | audit.
+	enum leia_sig_mode sig_mode = LEIA_SIG_MODE_AUTO;
 };
 
 bool
@@ -390,6 +402,10 @@ read_knobs()
 	}
 	if (setting_lookup("OffAxis", v, sizeof(v))) {
 		k.offaxis = !(strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0);
+	}
+	if (setting_lookup("SignatureCheck", v, sizeof(v)) && !leia_sig_parse_mode(v, &k.sig_mode)) {
+		U_LOG_W("Leia conversion: SignatureCheck='%s' not recognised (auto | enforce | audit) — auto", v);
+		k.sig_mode = LEIA_SIG_MODE_AUTO;
 	}
 	return k;
 }
@@ -510,6 +526,72 @@ read_install_version(const std::string &lib, uint32_t *maj, uint32_t *min, uint3
 	line[strcspn(line, "\r\n")] = '\0';
 	snprintf(full, cap, "%s", line);
 	return true;
+}
+
+/*
+ *
+ * Signature check before the load (leia_neurd_sig.h).
+ *
+ */
+
+/*!
+ * Verify @p path and apply the policy. True = load @p load_path (the resolved
+ * file that was checked). False = refused. Each distinct outcome for a path is
+ * logged once (warm is retried).
+ */
+bool
+neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::string *load_path)
+{
+	struct leia_sig_report rep;
+	leia_sig_check_posix(path.c_str(), kLeiaNeurdPublicKeys, kLeiaNeurdPublicKeyCount, 0u, nullptr, &rep);
+	const enum leia_sig_status status = leia_sig_report_status(&rep);
+	const std::string resolved = rep.resolved[0] != '\0' ? std::string(rep.resolved) : path;
+
+	// The pre-load version, trusted only from a root-only VERSION.txt next to a
+	// root-only library: a version claimed anywhere else cannot lower the bar.
+	uint32_t ma = 0, mi = 0, pa = 0;
+	char full[48] = {};
+	bool version_trusted = false;
+	if (rep.location_ok && read_install_version(resolved, &ma, &mi, &pa, full, sizeof(full))) {
+		const std::string vfile = resolved.substr(0, resolved.rfind('/')) + "/VERSION.txt";
+		char vreal[PATH_MAX];
+		version_trusted =
+		    realpath(vfile.c_str(), vreal) != nullptr && leia_sig_location_ok(vreal, 0u, nullptr, nullptr, 0);
+	}
+	const char *why = "";
+	const enum leia_sig_policy policy =
+	    leia_sig_decide(mode, false, rep.has_manifest, version_trusted, LEIA_SIG_VERSION(ma, mi, pa),
+	                    (uint64_t)LEIA_NEURD_MIN_SIGNED_VERSION_LINUX, &why);
+	const bool admit = leia_sig_admit(policy, status);
+
+	static std::mutex warned_mtx;
+	static std::string warned;
+	char key[PATH_MAX + 32];
+	snprintf(key, sizeof(key), "%s|%d|%d", resolved.c_str(), (int)status, (int)policy);
+	bool first = false;
+	{
+		std::lock_guard<std::mutex> lk(warned_mtx);
+		first = warned != key;
+		warned = key;
+	}
+	if (first) {
+		const char *loc = rep.location_ok ? "" : rep.location_why;
+		if (!admit) {
+			U_LOG_W("Leia conversion: REFUSED libNeurD.so at %s: %s%s%s (policy: enforce, because %s). "
+			        "Install the Leia conversion runtime from its signed package; for development only, "
+			        "SignatureCheck=audit loads it anyway",
+			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+		} else if (status != LEIA_SIG_OK) {
+			U_LOG_W("Leia conversion: libNeurD.so at %s is NOT verified: %s%s%s; loading it anyway (policy: "
+			        "audit, because %s)",
+			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+		} else {
+			U_LOG_W("Leia conversion: libNeurD.so at %s verified (signed by Leia, root-owned directory)",
+			        resolved.c_str());
+		}
+	}
+	*load_path = resolved;
+	return admit;
 }
 
 /*
@@ -841,7 +923,13 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 			U_LOG_W("Leia conversion: %s", g.detail);
 			return g.module_status;
 		}
-		void *lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+		// Verified before any of its code runs; the checked file is the one loaded.
+		std::string load_path;
+		if (!neurd_signature_gate(path, g.k.sig_mode, &load_path)) {
+			set_failed(LEIA_LIFT_MODULE_LOAD_FAILED, true, "The Leia conversion runtime failed its signature check");
+			return g.module_status;
+		}
+		void *lib = dlopen(load_path.c_str(), RTLD_NOW | RTLD_LOCAL);
 		if (lib == nullptr) {
 			const char *e = dlerror();
 			set_failed(LEIA_LIFT_MODULE_LOAD_FAILED, true, "The Leia conversion runtime was found but failed to load");
@@ -895,7 +983,7 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 			NeurD_set_logger_callback(nd, neurd_log_cb);
 		}
 		g.nd = nd;
-		g.loaded_path = path;
+		g.loaded_path = load_path;
 	}
 
 	struct NeurD const *nd = g.nd;

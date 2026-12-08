@@ -20,6 +20,7 @@
 # Payload (installed layout), in the runtime's built-in discovery root:
 #   /usr/lib/displayxr/plugins/DisplayXR-LeiaConversion.so
 #   /usr/lib/displayxr/plugins/050-leia-conversion-conversion-provider.json
+#   /usr/share/doc/displayxr-leia-conversion/ (NOTICE, LICENSE, Monocypher's LICENCE.md)
 #
 # Maintainer scripts do one thing: ask the runtime's helper to try-restart a
 # running displayxr.service, which keeps the previous provider mapped until it
@@ -156,6 +157,14 @@ for icon in "$ROOT"/packaging/linux/hicolor/*/apps/displayxr-leia-conversion.png
     size="$(basename "$(dirname "$(dirname "$icon")")")"
     install -D -m 0644 "$icon" "$STAGE/usr/share/icons/hicolor/$size/apps/displayxr-leia-conversion.png"
 done
+
+# --- Notices: the provider's, and Monocypher's (compiled into the .so) ---------
+# The NeurD signature check (src/leia_neurd_sig.c) carries Ed25519 + SHA-512
+# from the vendored Monocypher (third_party/monocypher, BSD-2-Clause or CC0).
+DOC="$STAGE/usr/share/doc/$PKG"
+install -D -m 0644 "$ROOT/NOTICE" "$DOC/NOTICE"
+install -D -m 0644 "$ROOT/LICENSE" "$DOC/LICENSE"
+install -D -m 0644 "$ROOT/third_party/monocypher/LICENCE.md" "$DOC/third_party/monocypher/LICENCE.md"
 
 # --- Depends: one .deb for Ubuntu 22.04, 24.04 and 26.04 ----------------------
 # Two independent failure modes, both checked here (the runtime's #1656 fix):

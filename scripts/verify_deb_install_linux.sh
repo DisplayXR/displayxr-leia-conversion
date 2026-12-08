@@ -71,6 +71,9 @@ MANIFEST=/usr/lib/displayxr/plugins/050-leia-conversion-conversion-provider.json
 [ -f "$MANIFEST" ] || { echo "error: $MANIFEST not installed." >&2; fail=1; }
 grep -q "$SO" "$MANIFEST" || { echo "error: $MANIFEST does not point at $SO." >&2; fail=1; }
 [ "$(dpkg-query -S "$SO" | cut -d: -f1)" = "$PKG" ] || { echo "error: $SO is not owned by $PKG." >&2; fail=1; }
+for notice in NOTICE third_party/monocypher/LICENCE.md; do
+    [ -f "/usr/share/doc/$PKG/$notice" ] || { echo "error: /usr/share/doc/$PKG/$notice not installed." >&2; fail=1; }
+done
 
 out="$(ldd -r "$SO" 2>&1)" || true
 echo "$out" | sed 's/^/    /'

@@ -204,7 +204,7 @@ jobs:
         if: steps.neurd.outputs.have == 'yes'
         shell: pwsh
         run: |
-          cmake --build build --config Release --target test_conv_leia_provider test_conv_leia_policy test_conv_leia_cpu test_lift_viewpoint test_lift_depth
+          cmake --build build --config Release --target test_conv_leia_provider test_conv_leia_policy test_conv_leia_cpu test_lift_viewpoint test_lift_depth test_neurd_sig
           if ($LASTEXITCODE -ne 0) { exit 1 }
           ctest --test-dir build/src -C Release --output-on-failure
 

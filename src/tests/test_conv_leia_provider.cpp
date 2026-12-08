@@ -65,6 +65,9 @@ int g_checks = 0;
 
 std::string g_module_path;
 std::string g_enable = "";
+//! SignatureCheck. The fake modules are unsigned: every scenario but "unsigned"
+//! runs them under audit (the development setting), "unsigned" under the default.
+std::string g_sig_check = "audit";
 int g_notifies = 0;
 //! VIEWS_MONO must declare AUTO_CONVERGENCE (the module's version, >= 0.4.6, has its own).
 bool g_expect_autoconv = false;
@@ -77,6 +80,8 @@ fake_get_setting(const char *key, char *buf, uint32_t size)
 		v = g_module_path.c_str();
 	} else if (_stricmp(key, "Enable") == 0 && !g_enable.empty()) {
 		v = g_enable.c_str();
+	} else if (_stricmp(key, "SignatureCheck") == 0 && !g_sig_check.empty()) {
+		v = g_sig_check.c_str();
 	}
 	if (v == nullptr || size == 0) {
 		return false;
@@ -212,7 +217,7 @@ check_iface(struct xrt_conversion_plugin_iface *iface)
 	{
 		const struct xrt_component_setting_desc *descs = nullptr;
 		const uint32_t n = iface->describe_settings(&descs);
-		CHECK(n == 16u);
+		CHECK(n == 17u);
 		CHECK(descs != nullptr);
 		CHECK(iface->describe_settings(nullptr) == n); // a NULL out pointer only counts
 		std::set<std::string> keys;
@@ -235,7 +240,7 @@ check_iface(struct xrt_conversion_plugin_iface *iface)
 		}
 		for (const char *k : {"Enable", "NeurDPath", "MinVersion", "Backend", "VideoModel", "InteractiveMin", "Scale",
 		                      "ViewGain", "YGain", "ZGain", "ConvGain", "DepthGain", "Dilate", "OffAxis",
-		                      "ReliefDepthM", "MetricReliefMaxM"}) {
+		                      "ReliefDepthM", "MetricReliefMaxM", "SignatureCheck"}) {
 			CHECK(keys.count(k) == 1);
 		}
 	}
@@ -450,6 +455,19 @@ scenario(const std::string &name)
 		all_caps(iface, inst, XRT_CONV_STATE_FAILED, XRT_CONV_FAIL_LOAD, 1u);
 		CHECK(g_notifies > before); // the readiness move was pushed
 		check_describe(iface, inst);  // the flag survives the warm (provisional from the file)
+	} else if (name == "unsigned") {
+		// The default (auto = enforce on Windows) refuses an unsigned module
+		// BEFORE it is mapped: FAILED(LOAD), retryable (a signed install fixes it).
+		CHECK(provider_status(iface) == 1u);
+		all_caps(iface, inst, XRT_CONV_STATE_INSTALLED, XRT_CONV_FAIL_NONE, 0u);
+		CHECK(iface->warm(inst, 3, never, nullptr) != XRT_SUCCESS);
+		CHECK(!module_mapped());
+		all_caps(iface, inst, XRT_CONV_STATE_FAILED, XRT_CONV_FAIL_LOAD, 1u);
+		const struct xrt_conv_state st = state_of(iface, inst, 3);
+		CHECK(strstr(st.detail, "signature") != nullptr);
+		// Retried: still refused, still never mapped.
+		CHECK(iface->warm(inst, 3, never, nullptr) != XRT_SUCCESS);
+		CHECK(!module_mapped());
 	} else if (name == "disabled") {
 		all_caps(iface, inst, XRT_CONV_STATE_DISABLED, XRT_CONV_FAIL_NONE, 0u);
 		CHECK(iface->warm(inst, 2, never, nullptr) != XRT_SUCCESS);
@@ -476,13 +494,16 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s missing|old|noentry|autoconv|disabled <module path>\n", argv[0]);
+		fprintf(stderr, "usage: %s missing|old|noentry|autoconv|unsigned|disabled <module path>\n", argv[0]);
 		return 2;
 	}
 	const std::string name = argv[1];
 	g_module_path = argv[2];
 	if (name == "disabled") {
 		g_enable = "0";
+	}
+	if (name == "unsigned") {
+		g_sig_check.clear(); // the default
 	}
 	g_expect_autoconv = name == "autoconv" || name == "noentry";
 	const int r = scenario(name);

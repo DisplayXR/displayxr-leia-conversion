@@ -4,3 +4,6 @@
 # endings): never normalise.
 cmake/vcpkg-overlay-ports/** -text
 scripts/sign-release.ps1 -text
+# Vendored release files (scripts/vendor-monocypher.sh --check compares them
+# byte for byte with the pinned tarball): never normalise.
+third_party/monocypher/** -text
