@@ -20,7 +20,7 @@
 # Payload (installed layout), in the runtime's built-in discovery root:
 #   /usr/lib/displayxr/plugins/DisplayXR-LeiaConversion.so
 #   /usr/lib/displayxr/plugins/050-leia-conversion-conversion-provider.json
-#   /usr/share/doc/displayxr-leia-conversion/ (NOTICE, LICENSE, Monocypher's LICENCE.md)
+#   /usr/share/doc/displayxr-leia-conversion/copyright (Apache-2.0; Monocypher's licence)
 #
 # Maintainer scripts do one thing: ask the runtime's helper to try-restart a
 # running displayxr.service, which keeps the previous provider mapped until it
@@ -158,13 +158,31 @@ for icon in "$ROOT"/packaging/linux/hicolor/*/apps/displayxr-leia-conversion.png
     install -D -m 0644 "$icon" "$STAGE/usr/share/icons/hicolor/$size/apps/displayxr-leia-conversion.png"
 done
 
-# --- Notices: the provider's, and Monocypher's (compiled into the .so) ---------
+# --- copyright: the provider's licence, and Monocypher's (compiled into the .so)
 # The NeurD signature check (src/leia_neurd_sig.c) carries Ed25519 + SHA-512
 # from the vendored Monocypher (third_party/monocypher, BSD-2-Clause or CC0).
+# One machine-readable copyright file (DEP-5): minimal images (the ubuntu
+# containers) drop everything else under /usr/share/doc but keep it.
 DOC="$STAGE/usr/share/doc/$PKG"
-install -D -m 0644 "$ROOT/NOTICE" "$DOC/NOTICE"
-install -D -m 0644 "$ROOT/LICENSE" "$DOC/LICENSE"
-install -D -m 0644 "$ROOT/third_party/monocypher/LICENCE.md" "$DOC/third_party/monocypher/LICENCE.md"
+mkdir -p "$DOC"
+{
+    echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+    echo "Upstream-Name: $PKG"
+    echo "Source: https://github.com/DisplayXR/displayxr-leia-conversion"
+    echo
+    echo "Files: *"
+    echo "Copyright: 2026 Leia, Inc. and the DisplayXR project contributors"
+    echo "License: Apache-2.0"
+    echo " On Debian systems the full text is in /usr/share/common-licenses/Apache-2.0."
+    echo
+    echo "Files: third_party/monocypher/*"
+    echo "Copyright: 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni"
+    echo "License: BSD-2-Clause or CC0-1.0"
+    echo " Monocypher 4.0.2 (https://monocypher.org). Its LICENCE.md follows."
+    echo " ."
+    sed -e 's/^$/./' -e 's/^/ /' "$ROOT/third_party/monocypher/LICENCE.md"
+} >"$DOC/copyright"
+chmod 0644 "$DOC/copyright"
 
 # --- Depends: one .deb for Ubuntu 22.04, 24.04 and 26.04 ----------------------
 # Two independent failure modes, both checked here (the runtime's #1656 fix):

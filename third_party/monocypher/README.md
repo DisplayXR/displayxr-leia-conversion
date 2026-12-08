@@ -12,6 +12,6 @@ release are kept, unmodified:
 | Licence | BSD-2-Clause or CC0-1.0, at your choice: [`LICENCE.md`](LICENCE.md) |
 
 `scripts/vendor-monocypher.sh --check` re-downloads the tarball, checks the hash and compares the
-files byte for byte (the Linux CI's `Pure` job runs it). The Linux `.deb` installs `LICENCE.md`
-under `/usr/share/doc/displayxr-leia-conversion/third_party/monocypher/`. The Windows provider
+files byte for byte (the Linux CI's `Pure` job runs it). The Linux `.deb` carries the licence
+in `/usr/share/doc/displayxr-leia-conversion/copyright`. The Windows provider
 does not contain Monocypher (it checks Authenticode instead).
