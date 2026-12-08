@@ -15,9 +15,11 @@
  *
  *  - Linux (leia_sig_check_posix): a signed manifest next to the library.
  *    `SIGNATURES` lists one `<sha512-hex>  <file name>` line per signed file
- *    (as sha512sum writes it); `SIGNATURES.sig` is exactly 64 bytes, a pure
- *    Ed25519 (RFC 8032) signature over the manifest by one of the keys in
- *    kLeiaNeurdPublicKeys. The library's SHA-512 is hashed from an open file
+ *    (as sha512sum writes it); `SIGNATURES.sig` holds 1 to 8 pure Ed25519
+ *    (RFC 8032) signatures over the manifest, 64 bytes each, one per signing
+ *    key (two while Leia rotates its key, LeiaInc/media_sdk#667). Any one of
+ *    them by a key in kLeiaNeurdPublicKeys is accepted; the others may be by a
+ *    key this build does not know. The library's SHA-512 is hashed from an open file
  *    descriptor. For the verdict to mean anything the directory must be one
  *    only root can write: the library, and every directory from it up to `/`,
  *    must be owned by root and not group- or world-writable. Otherwise a
@@ -80,6 +82,8 @@ extern "C" {
 //! A manifest lists a few files: a larger one is not Leia's.
 #define LEIA_SIG_MAX_MANIFEST (64u * 1024u)
 #define LEIA_SIG_ED25519_SIG_SIZE 64u
+//! SIGNATURES.sig holds at most this many signatures (NeurD's own MAX_SIGNATURES).
+#define LEIA_SIG_MAX_SIGNATURES 8u
 
 enum leia_sig_mode
 {

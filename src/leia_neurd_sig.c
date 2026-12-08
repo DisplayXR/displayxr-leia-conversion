@@ -375,18 +375,23 @@ leia_sig_check_posix(const char *path,
 	unsigned char *manifest =
 	    read_small_at(dirfd, LEIA_SIG_MANIFEST, LEIA_SIG_MAX_MANIFEST, &manifest_size, &manifest_exists);
 	unsigned char *sig =
-	    read_small_at(dirfd, LEIA_SIG_MANIFEST_SIG, LEIA_SIG_ED25519_SIG_SIZE, &sig_size, &sig_exists);
+	    read_small_at(dirfd, LEIA_SIG_MANIFEST_SIG, LEIA_SIG_MAX_SIGNATURES * LEIA_SIG_ED25519_SIG_SIZE, &sig_size,
+	                  &sig_exists);
 	close(dirfd);
 	out->has_manifest = manifest_exists || sig_exists;
 
 	if (!out->has_manifest) {
 		out->signature = LEIA_SIG_UNSIGNED;
-	} else if (manifest == NULL || sig == NULL || sig_size != LEIA_SIG_ED25519_SIG_SIZE) {
+	} else if (manifest == NULL || sig == NULL || sig_size == 0 || sig_size % LEIA_SIG_ED25519_SIG_SIZE != 0) {
 		out->signature = LEIA_SIG_BAD_SIGNATURE;
 	} else {
+		// One signature per signing key: any one by a listed key will do. The others may be by
+		// a key this build does not know yet, during a rotation (LeiaInc/media_sdk#667).
 		bool signed_by_key = false;
-		for (size_t i = 0; i < key_count && !signed_by_key; i++) {
-			signed_by_key = crypto_ed25519_check(sig, keys[i], manifest, manifest_size) == 0;
+		for (size_t off = 0; off < sig_size && !signed_by_key; off += LEIA_SIG_ED25519_SIG_SIZE) {
+			for (size_t i = 0; i < key_count && !signed_by_key; i++) {
+				signed_by_key = crypto_ed25519_check(sig + off, keys[i], manifest, manifest_size) == 0;
+			}
 		}
 		if (!signed_by_key) {
 			out->signature = LEIA_SIG_BAD_SIGNATURE;
