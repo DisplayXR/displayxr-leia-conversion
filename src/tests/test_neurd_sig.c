@@ -93,6 +93,20 @@ test_policy(void)
 	CHECK(why != NULL && strstr(why, "cannot be trusted") != NULL);
 	CHECK(leia_sig_decide(LEIA_SIG_MODE_AUTO, false, false, false, 0, min, NULL) == LEIA_SIG_POLICY_ENFORCE);
 
+	// The shipped minimum: 0.5.2, NeurD's first release signed on Linux. An unsigned 0.5.1 (the
+	// released Linux packages, with a root-owned VERSION.txt) still loads after a WARN; an
+	// unsigned 0.5.2 or later is refused.
+	{
+		const uint64_t shipped = (uint64_t)LEIA_NEURD_MIN_SIGNED_VERSION_LINUX;
+		CHECK(shipped == LEIA_SIG_VERSION(0, 5, 2));
+		CHECK(leia_sig_decide(LEIA_SIG_MODE_AUTO, false, false, true, LEIA_SIG_VERSION(0, 5, 1), shipped, &why) ==
+		      LEIA_SIG_POLICY_AUDIT);
+		CHECK(leia_sig_decide(LEIA_SIG_MODE_AUTO, false, false, true, LEIA_SIG_VERSION(0, 4, 6), shipped, &why) ==
+		      LEIA_SIG_POLICY_AUDIT);
+		CHECK(leia_sig_decide(LEIA_SIG_MODE_AUTO, false, false, true, LEIA_SIG_VERSION(0, 5, 2), shipped, &why) ==
+		      LEIA_SIG_POLICY_ENFORCE);
+	}
+
 	// Admission.
 	CHECK(leia_sig_admit(LEIA_SIG_POLICY_ENFORCE, LEIA_SIG_OK));
 	CHECK(!leia_sig_admit(LEIA_SIG_POLICY_ENFORCE, LEIA_SIG_UNSIGNED));

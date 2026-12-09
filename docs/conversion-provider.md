@@ -133,8 +133,8 @@ be owned by root and not group- or world-writable. That is also what keeps the c
 loaded one. Loading through `/proc/self/fd/N` instead would break the module, which finds its
 bundled libraries through `RUNPATH $ORIGIN`.
 
-**Which releases are enforced (Linux).** Every module release published so far is unsigned on
-Linux, so refusing unsigned files outright would break every current Linux user. In `auto`:
+**Which releases are enforced (Linux).** Module releases up to 0.5.1 are unsigned on Linux, so
+refusing unsigned files outright would break every current Linux user. In `auto`:
 
 | Candidate | Policy |
 |---|---|
@@ -144,8 +144,9 @@ Linux, so refusing unsigned files outright would break every current Linux user.
 | unsigned, older than that constant, or the constant is unset | **audit**: one WARN, then load |
 
 `LEIA_NEURD_MIN_SIGNED_VERSION_LINUX` (in `src/leia_neurd_sig.h`) is the first module release whose
-Linux packages carry the SHA-512 manifest. It is **unset (0) until that release exists**, which
-leaves unsigned files audited. The version comes from the install's `VERSION.txt`, the same file
+Linux packages carry the SHA-512 manifest: **0.5.2** (its first build, v0.5.2-rc2-QA, carries it in
+all three Linux packages). An unsigned 0.5.1 or older, with its root-owned `VERSION.txt`, is
+audited; an unsigned 0.5.2 or later is refused. The version comes from the install's `VERSION.txt`, the same file
 the version floor reads before the load, and it counts only when that file and the library's
 directory pass the root-owned check. So deleting `SIGNATURES` from a new install does not
 downgrade it to audit, and neither does a `VERSION.txt` edited in a user-writable directory. The
