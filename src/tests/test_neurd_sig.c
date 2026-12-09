@@ -361,6 +361,46 @@ test_manifest(void)
 		write_file(sp, sig, 64);
 		CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_OK);
 
+		// Several signatures (one per signing key, during a key rotation): any one by a listed
+		// key will do, in any position; the others may be by a key this build does not know.
+		{
+			uint8_t multi[(LEIA_SIG_MAX_SIGNATURES + 1) * 64];
+			uint8_t sb[64];
+			crypto_ed25519_sign(sb, kb.sk, (const uint8_t *)manifest, strlen(manifest));
+			memcpy(multi, sb, 64);
+			memcpy(multi + 64, sig, 64);
+			write_file(sp, multi, 128); // unknown key first, then ours
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_OK);
+			CHECK(check(lib, (const uint8_t(*)[32])keys_b, 1, &r) == LEIA_SIG_OK);
+			memcpy(multi, sig, 64);
+			memcpy(multi + 64, sb, 64);
+			write_file(sp, multi, 128); // ours first
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_OK);
+			// Neither signature by a listed key.
+			struct key kc;
+			make_key(&kc, 0x33);
+			uint8_t keys_c[1][32];
+			memcpy(keys_c[0], kc.pk, 32);
+			CHECK(check(lib, (const uint8_t(*)[32])keys_c, 1, &r) == LEIA_SIG_BAD_SIGNATURE);
+			// Not a whole number of signatures.
+			write_file(sp, multi, 127);
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_BAD_SIGNATURE);
+			// The most there may be: ours last.
+			for (unsigned n = 0; n + 1 < LEIA_SIG_MAX_SIGNATURES; n++) {
+				memcpy(multi + 64 * n, sb, 64);
+			}
+			memcpy(multi + 64 * (LEIA_SIG_MAX_SIGNATURES - 1), sig, 64);
+			write_file(sp, multi, 64 * LEIA_SIG_MAX_SIGNATURES);
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_OK);
+			// One more is not Leia's.
+			memcpy(multi + 64 * (LEIA_SIG_MAX_SIGNATURES - 1), sb, 64);
+			memcpy(multi + 64 * LEIA_SIG_MAX_SIGNATURES, sig, 64);
+			write_file(sp, multi, sizeof(multi));
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_BAD_SIGNATURE);
+			write_file(sp, sig, 64);
+			CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_OK);
+		}
+
 		path_join(p, sizeof(p), rt, LEIA_SIG_MANIFEST);
 		CHECK(unlink(p) == 0);
 		CHECK(check(lib, keys_a, 1, &r) == LEIA_SIG_BAD_SIGNATURE);

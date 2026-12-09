@@ -123,8 +123,9 @@ release of the module since 0.4.0 is signed this way, and the provider refuses a
 
 **Linux.** The module's packages carry `SIGNATURES` next to `libNeurD.so`, one
 `<sha512-hex>  <file name>` line per signed file (as `sha512sum` writes it), and `SIGNATURES.sig`,
-a 64-byte pure Ed25519 signature (RFC 8032, what `openssl pkeyutl -sign -rawin` produces) over the
-manifest. The provider resolves the path (links followed), checks the signature against the keys
+1 to 8 pure Ed25519 signatures (RFC 8032, what `openssl pkeyutl -sign -rawin` produces) over the
+manifest, 64 bytes each, one per signing key: Leia signs with two keys while it rotates one, and
+any one signature by a listed key is accepted. The provider resolves the path (links followed), checks the signature against the keys
 in `kLeiaNeurdPublicKeys` (a list, so a key can be rotated), hashes the library from an open file
 descriptor and compares. Ed25519 and SHA-512 come from the vendored Monocypher
 (`third_party/monocypher`, no OpenSSL). The verdict only means something if nobody but root can
