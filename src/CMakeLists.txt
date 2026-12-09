@@ -267,18 +267,25 @@ if(NOT WIN32)
                 else()
                     set(_want "CPU transport: views only, no look-around")
                 endif()
+                # SignatureCheck=audit: the fake library is unsigned and in the build
+                # tree, which auto refuses (test_conv_leia_posix_sig_untrusted below).
                 add_test(NAME test_conv_leia_posix_table_${_v}
                     COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
-                            --neurd-path $<TARGET_FILE:${_t}> --expect ready)
+                            --neurd-path $<TARGET_FILE:${_t}> --set SignatureCheck=audit --expect ready)
                 set_tests_properties(test_conv_leia_posix_table_${_v} PROPERTIES
                     PASS_REGULAR_EXPRESSION "${_want}")
             endforeach()
             # The signature gate end to end (leia_neurd_sig.h). The fake library is
             # unsigned and lives in the build tree (not root-owned):
-            #  - auto, no manifest: audited (one WARN), loaded: the table tests above;
+            #  - auto, no manifest: refused. LEIA_NEURD_MIN_SIGNED_VERSION_LINUX is
+            #    set, and a version read outside a root-owned directory cannot be
+            #    trusted to be older than it (the table tests above pass audit);
             #  - SignatureCheck=enforce: refused before dlopen, FAILED(LOAD);
             #  - auto with a manifest next to it (an empty SIGNATURES, no signature):
             #    enforced, so refused, although the same library loads without it.
+            add_test(NAME test_conv_leia_posix_sig_untrusted
+                COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
+                        --neurd-path $<TARGET_FILE:conv_leia_fake_neurd_full_sized> --expect refused)
             add_test(NAME test_conv_leia_posix_sig_enforce
                 COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
                         --neurd-path $<TARGET_FILE:conv_leia_fake_neurd_full_sized>
