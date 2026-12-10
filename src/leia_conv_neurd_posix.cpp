@@ -1358,6 +1358,39 @@ plane_record(lift_stream *s, bool auto_conv, const struct leia_lift_oa_screen &s
 	s->plane_n = 0;
 }
 
+/*!
+ * The off-axis AUTO anchor of a convert that brought no depth (the GPU lane never asks for it,
+ * the CPU lane only for aux depth or the metric scale): NeurD's convergence for the stream, read
+ * back after the convert, as the Windows module does. While NEURD_PROP_AUTO_CONVERGENCE is on it
+ * is NeurD's auto-convergence of that inference (kept per stream, since this module sets the
+ * stream's NEURD_PROP_CONVERGENCE), and it anchors the next frame's screen plane. When NeurD
+ * can't say, the anchor stays as it was (mid-depth until NeurD has said once).
+ *
+ * Returns the convergence NeurD rendered with, for the TimingLog line: under a fixed convergence,
+ * the one this module set (@p nd_conv); 0 when NeurD can't say.
+ */
+float
+anchor_from_nd_convergence(lift_stream *s, bool auto_conv, float nd_conv)
+{
+	if (!auto_conv) {
+		s->auto_zero_h = 0.0f;
+		return nd_conv;
+	}
+	float c = 0.0f;
+	enum NeurD_status st = NEURD_UNAVAILABLE_OUTDATED_RUNTIME;
+	if (g.stream_props && !s->sp_off && LEIA_NEURD_HAS(g.nd, get_stream_prop_1f)) {
+		st = NeurD_get_stream_prop_1f(g.nd, s->ns, NEURD_PROP_CONVERGENCE, &c);
+	}
+	if (st != NEURD_SUCCESS && LEIA_NEURD_HAS(g.nd, get_prop_1f)) {
+		st = NeurD_get_prop_1f(g.nd, NEURD_PROP_CONVERGENCE, &c);
+	}
+	if (st != NEURD_SUCCESS) {
+		return 0.0f;
+	}
+	s->auto_zero_h = leia_lift_nd_legacy_zero_h(c);
+	return c;
+}
+
 } // namespace
 
 namespace {
@@ -1667,19 +1700,11 @@ convert_impl(struct leia_lift_neurd *lift,
 	log_camera(s, dp, use_oa, runtime_vp, converted && !use_oa, sc,
 	           vk ? "convert_stream_vk_ex" : "convert_stream_cpu_ex");
 	if (vk) {
-#ifdef DXR_LEIA_NEURD_HAS_CPU_EX
-		// No depth on this path, but NeurD (0.5.2 and later) reports the convergence the views
-		// were rendered with on every _vk_ex call: it anchors the next frame's off-axis AUTO
-		// screen plane, as the depth does on the CPU path, so the plane follows NeurD's
-		// auto-convergence (or NEURD_CONVERGENCE). An older runtime leaves it 0, which is
-		// mid-depth: the anchor this path always had.
-		if (converted) {
-			s->auto_zero_h = auto_conv ? leia_lift_nd_legacy_zero_h(ex_info.convergence) : 0.0f;
-			if (use_oa) {
-				plane_record(s, auto_conv, sc, ex_info.convergence);
-			}
+		// No depth on this path: NeurD's convergence, read back after the convert, anchors the
+		// next frame's off-axis AUTO screen plane, so the plane follows NeurD's auto-convergence.
+		if (converted && use_oa) {
+			plane_record(s, auto_conv, sc, anchor_from_nd_convergence(s, auto_conv, nd_conv));
 		}
-#endif
 		g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
 		return true;
 	}
@@ -1736,6 +1761,9 @@ convert_impl(struct leia_lift_neurd *lift,
 			}
 			s->depth_valid = true;
 		}
+	} else if (converted && use_oa) {
+		// No depth with this convert: the anchor comes from NeurD's convergence, as on the GPU lane.
+		(void)anchor_from_nd_convergence(s, auto_conv, nd_conv);
 	}
 #endif
 
