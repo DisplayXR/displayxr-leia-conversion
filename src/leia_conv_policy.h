@@ -111,11 +111,14 @@ leia_conv_readiness_of(const struct leia_conv_module_view *in, struct leia_conv_
 
 /*!
  * Licence class (LEIA_CONV_LICENCE_*) from the module's OWN words: its licence
- * line once it printed one, else its file's product name. A module that calls
- * itself internal / non-commercial / research / evaluation is RESEARCH_ONLY
- * (selected only with the runtime's AllowResearchOnly opt-in); one that says
- * commercial (and none of those) is COMMERCIAL; anything else is UNKNOWN,
- * which the runtime also gates. Never invented: no words, UNKNOWN.
+ * line once it printed one, else its file's product name. A licence line that
+ * says internal / non-commercial / research / evaluation is RESEARCH_ONLY
+ * (selected only with the runtime's AllowResearchOnly opt-in); words that say
+ * commercial (and none of those) are COMMERCIAL; anything else is UNKNOWN,
+ * which the runtime gates exactly like RESEARCH_ONLY. A restrictive word in the
+ * product name alone gives UNKNOWN, not RESEARCH_ONLY: one file serves every
+ * edition, and the edition is only known once the module has checked its
+ * licence. Never invented: no words, UNKNOWN.
  */
 uint32_t
 leia_conv_licence_class(const char *licence_line, const char *product_name);
