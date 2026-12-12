@@ -4,7 +4,7 @@
 # DisplayXR-LeiaConversion — the Leia conversion provider (runtime ADR-053,
 # docs/conversion-provider.md). Windows builds DisplayXR-LeiaConversion.dll
 # (D3D11 transport, the NeurD module in leia_lift_neurd.cpp); desktop Linux
-# builds DisplayXR-LeiaConversion.so from the same provider source with the CPU
+# builds DisplayXR-LeiaConversion.so (macOS: .dylib) from the same provider source with the CPU
 # transport (LEIA_CONV_CPU_TRANSPORT: host-memory images, NeurD's CPU entry
 # point, leia_conv_neurd_posix.cpp). No SR SDK, no weaver, no SR session, no
 # link to any display processor. Exactly one export,
@@ -53,7 +53,8 @@ add_test(NAME test_lift_depth COMMAND test_lift_depth)
 # --- NeurD signature check (leia_neurd_sig.h): every lane ---------------------
 # The policy everywhere; the Linux manifest check (Ed25519 + SHA-512 from the
 # vendored Monocypher, third_party/monocypher) on POSIX; the Authenticode check
-# on Windows. Linked into the provider; the test runs on every lane.
+# on Windows; Apple code signing (Security.framework) on macOS. Linked into the
+# provider; the test runs on every lane.
 set(LEIA_MONOCYPHER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/monocypher/src")
 if(WIN32)
     add_library(leia_neurd_sig STATIC leia_neurd_sig.c leia_neurd_sig_win.c leia_neurd_sig.h)
@@ -63,6 +64,10 @@ else()
         "${LEIA_MONOCYPHER_DIR}/monocypher.c"
         "${LEIA_MONOCYPHER_DIR}/optional/monocypher-ed25519.c")
     target_include_directories(leia_neurd_sig PRIVATE "${LEIA_MONOCYPHER_DIR}" "${LEIA_MONOCYPHER_DIR}/optional")
+    if(APPLE)
+        target_sources(leia_neurd_sig PRIVATE leia_neurd_sig_mac.c)
+        target_link_libraries(leia_neurd_sig PUBLIC "-framework Security" "-framework CoreFoundation")
+    endif()
 endif()
 target_include_directories(leia_neurd_sig PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(leia_neurd_sig PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
@@ -76,9 +81,20 @@ add_test(NAME test_neurd_sig COMMAND test_neurd_sig)
 # Format interop with the signer NeurD's packaging uses: an OpenSSL-made key
 # signs a sha512sum manifest with `openssl pkeyutl -sign -rawin`, and the check
 # accepts it (and refuses a modified file). Needs openssl >= 3 and sha512sum.
-find_program(LEIA_OPENSSL openssl)
+# macOS: /usr/bin/openssl is LibreSSL (no `pkeyutl -rawin`); prefer Homebrew's
+# OpenSSL 3 when present, and skip the test when only an older one exists.
+find_program(LEIA_OPENSSL openssl HINTS /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin)
 find_program(LEIA_SHA512SUM NAMES sha512sum gsha512sum)
-if(NOT WIN32 AND LEIA_OPENSSL AND LEIA_SHA512SUM)
+set(_lc_openssl3 FALSE)
+if(LEIA_OPENSSL)
+    execute_process(COMMAND "${LEIA_OPENSSL}" version OUTPUT_VARIABLE _lc_ossl_ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_lc_ossl_ver MATCHES "^OpenSSL ([3-9]|[1-9][0-9])\\.")
+        set(_lc_openssl3 TRUE)
+    else()
+        message(STATUS "test_neurd_sig_openssl skipped: '${LEIA_OPENSSL}' is not OpenSSL >= 3 (${_lc_ossl_ver})")
+    endif()
+endif()
+if(NOT WIN32 AND _lc_openssl3 AND LEIA_SHA512SUM)
     add_test(NAME test_neurd_sig_openssl
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/neurd_sig_openssl.sh"
                 $<TARGET_FILE:test_neurd_sig> "${LEIA_OPENSSL}" "${LEIA_SHA512SUM}")
@@ -125,8 +141,8 @@ if(NOT LEIA_CONV_AVAILABLE)
 endif()
 
 if(NOT WIN32)
-    # ---- POSIX arm (desktop Linux). Same provider source, CPU transport.
-    # NeurD is dlopen'ed (libNeurD.so), never linked: a box without NeurD loads
+    # ---- POSIX arm (desktop Linux, macOS). Same provider source, CPU transport.
+    # NeurD is dlopen'ed (libNeurD.so / .dylib), never linked: a box without NeurD loads
     # the provider and reports ABSENT. The D3D11 module (leia_lift_neurd.cpp) is
     # replaced by leia_conv_neurd_posix.cpp, which builds the Windows module's
     # camera with the same pure helpers (leia_lift_viewpoint.c / leia_lift_depth.c)
@@ -157,8 +173,10 @@ if(NOT WIN32)
         if(_lc_cpu_ex)
             target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_CPU_EX)
         endif()
-        if(_lc_vk AND _lc_cpu_ex)
+        if(_lc_vk AND _lc_cpu_ex AND NOT APPLE)
             # The runtime's POSIX GPU lane: OPAQUE_FD in, OPAQUE_FD views out.
+            # Linux only: on macOS the runtime's GPU memory is IOSURFACE (MoltenVK
+            # has no OPAQUE_FD), and NeurD has no IOSurface entry point yet.
             target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_VK)
         endif()
         set_target_properties(${tgt} PROPERTIES
@@ -170,16 +188,23 @@ if(NOT WIN32)
     else()
         set(_lc_cpu_ex_note "headers predate NeurD_convert_stream_cpu_ex (< 0.5.0): fixed pair only")
     endif()
-    if(_lc_vk AND _lc_cpu_ex)
+    if(_lc_vk AND _lc_cpu_ex AND NOT APPLE)
         set(_lc_cpu_ex_note "${_lc_cpu_ex_note}; NeurD_convert_stream_vk_ex: GPU lane (OPAQUE_FD)")
     endif()
-    message(STATUS "Leia conversion provider: building DisplayXR-LeiaConversion.so (CPU transport; NeurD "
+    if(APPLE)
+        set(_lc_bin "DisplayXR-LeiaConversion.dylib")
+    else()
+        set(_lc_bin "DisplayXR-LeiaConversion.so")
+    endif()
+    message(STATUS "Leia conversion provider: building ${_lc_bin} (CPU transport; NeurD "
                    "headers at ${NEURD_SDK_ROOT}; ${_lc_cpu_ex_note})")
 
     add_library(DisplayXR-LeiaConversion SHARED ${LEIA_CONV_POSIX_SOURCES})
     leia_conv_configure_posix(DisplayXR-LeiaConversion)
     # aux_util / aux_os linked statically and kept local by the version script
-    # (the runtime's own POSIX conversion providers do the same).
+    # (the runtime's own POSIX conversion providers do the same). macOS: the
+    # same static aux, kept local by a one-symbol export list (two-level
+    # namespace: the copies bind to themselves, never to the host's).
     target_link_libraries(DisplayXR-LeiaConversion PRIVATE xrt-interfaces aux_util aux_os leia_neurd_sig ${CMAKE_DL_LIBS})
     set_target_properties(DisplayXR-LeiaConversion PROPERTIES
         OUTPUT_NAME "DisplayXR-LeiaConversion"
@@ -187,10 +212,16 @@ if(NOT WIN32)
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
-    target_link_options(DisplayXR-LeiaConversion PRIVATE
-        "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/conversion_plugin_exports.version"
-        "LINKER:--exclude-libs,ALL"
-        "LINKER:--no-undefined")
+    if(APPLE)
+        # A SHARED library is a .dylib; undefined symbols are already an error.
+        target_link_options(DisplayXR-LeiaConversion PRIVATE
+            "LINKER:-exported_symbol,_xrtConversionPluginNegotiate")
+    else()
+        target_link_options(DisplayXR-LeiaConversion PRIVATE
+            "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/conversion_plugin_exports.version"
+            "LINKER:--exclude-libs,ALL"
+            "LINKER:--no-undefined")
+    endif()
     install(TARGETS DisplayXR-LeiaConversion
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/displayxr/plugins COMPONENT Conversion)
 
@@ -294,15 +325,15 @@ if(NOT WIN32)
             add_custom_command(TARGET conv_leia_fake_neurd_full_sized POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${_lc_signed_dir}"
                 COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:conv_leia_fake_neurd_full_sized>
-                        "${_lc_signed_dir}/libNeurD.so"
+                        "${_lc_signed_dir}/$<TARGET_FILE_NAME:conv_leia_fake_neurd_full_sized>"
                 COMMAND ${CMAKE_COMMAND} -E touch "${_lc_signed_dir}/SIGNATURES"
                 VERBATIM)
             add_test(NAME test_conv_leia_posix_sig_manifest
                 COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
-                        --neurd-path "${_lc_signed_dir}/libNeurD.so" --expect refused)
+                        --neurd-path "${_lc_signed_dir}/$<TARGET_FILE_NAME:conv_leia_fake_neurd_full_sized>" --expect refused)
             add_test(NAME test_conv_leia_posix_sig_audit
                 COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
-                        --neurd-path "${_lc_signed_dir}/libNeurD.so" --set SignatureCheck=audit --expect ready)
+                        --neurd-path "${_lc_signed_dir}/$<TARGET_FILE_NAME:conv_leia_fake_neurd_full_sized>" --set SignatureCheck=audit --expect ready)
             set_tests_properties(test_conv_leia_posix_sig_audit PROPERTIES
                 PASS_REGULAR_EXPRESSION "CPU transport: convert_stream_cpu_ex, look-around")
         endif()

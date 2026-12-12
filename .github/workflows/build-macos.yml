@@ -1,0 +1,93 @@
+# Copyright 2026, Leia Inc.
+# SPDX-License-Identifier: Apache-2.0
+#
+# macOS CI for the Leia conversion provider (DisplayXR-LeiaConversion.dylib, CPU
+# transport: the Linux arm's source).
+#
+#   Build   the provider on macos-15 (arm64) against the pinned runtime and the
+#           private NeurD headers (the POSIX pin, NEURD_SDK_REF_LINUX); every
+#           ctest (the Apple code-signature check, ABSENT / DISABLED gates,
+#           describe_settings, the NeurD function-table guard, the signature gate
+#           end to end), single export, system-only link dependencies.
+#
+# No package yet: a signed + notarised .pkg is a follow-up (docs/conversion-provider.md
+# § macOS). Not wired into release.yml until then.
+#
+# The NeurD headers are Leia-private: fetched from LeiaInc/media_sdk with the
+# LEIALOFT_GITHUB_TOKEN secret into a gitignored directory, never committed and
+# never uploaded as an artifact. Without the secret (a fork PR) the job skips
+# with a warning; the Linux Pure job still covers the pure layers.
+
+name: Build macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  Build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history for git describe
+
+      - name: Install dependencies
+        run: |
+          brew install cmake ninja eigen glslang molten-vk vulkan-headers vulkan-loader
+          echo "VULKAN_SDK=$(brew --prefix)" >> "$GITHUB_ENV"
+
+      - name: Resolve pins
+        run: |
+          tag=$(sed -nE 's/^set\(DXR_RUNTIME_GIT_TAG[[:space:]]+"([^"]+)".*/\1/p' CMakeLists.txt)
+          [ -n "$tag" ] || { echo "::error::DXR_RUNTIME_GIT_TAG not found in CMakeLists.txt"; exit 1; }
+          echo "RUNTIME_REF=$tag" >> "$GITHUB_ENV"
+          grep -E '^[A-Z_]+=' scripts/neurd-pins.env >> "$GITHUB_ENV"
+          . ./scripts/neurd-pins.env
+          echo "NEURD_SDK_REF=$NEURD_SDK_REF_LINUX" >> "$GITHUB_ENV"
+          echo "runtime $tag, NeurD headers $NEURD_SDK_REPO@$NEURD_SDK_REF_LINUX"
+
+      - name: Checkout runtime @ ${{ env.RUNTIME_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: DisplayXR/displayxr-runtime
+          ref: ${{ env.RUNTIME_REF }}
+          path: displayxr-runtime
+          fetch-depth: 1
+
+      - name: Fetch NeurD headers
+        id: neurd
+        env:
+          GH_TOKEN: ${{ secrets.LEIALOFT_GITHUB_TOKEN }}
+        run: |
+          if [ -n "${GH_TOKEN:-}" ] &&
+             ./scripts/fetch-neurd-headers.sh "$NEURD_SDK_REPO" "$NEURD_SDK_REF" "NeurD-SDK-$NEURD_SDK_REF"; then
+            echo "have=yes" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::warning::NeurD headers unavailable (no LEIALOFT_GITHUB_TOKEN, e.g. a fork PR) — the provider is NOT built."
+          echo "have=no" >> "$GITHUB_OUTPUT"
+
+      - name: Build + test the provider
+        if: steps.neurd.outputs.have == 'yes'
+        env:
+          DXR_RUNTIME_SOURCE_DIR: ${{ github.workspace }}/displayxr-runtime
+        run: |
+          export NEURD_SDK_ROOT="$GITHUB_WORKSPACE/NeurD-SDK-$NEURD_SDK_REF"
+          ./scripts/build-macos.sh
+
+      - name: Assert the NeurD table-guard + signature-gate tests ran
+        if: steps.neurd.outputs.have == 'yes'
+        run: |
+          n=$(ctest --test-dir build/src -N | grep -c 'test_conv_leia_posix_table_\|test_conv_leia_posix_sig_' || true)
+          echo "table-guard + signature-gate tests: $n"
+          [ "$n" = 8 ] || { echo "::error::expected 8 table-guard / signature-gate tests, found $n"; exit 1; }

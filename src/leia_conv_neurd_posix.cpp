@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  NeurD module of the conversion provider's POSIX arm (desktop Linux):
+ * @brief  NeurD module of the conversion provider's POSIX arm (desktop Linux
+ *         and macOS):
  *         discovery, load, licence / init, streams and the CPU convert over
  *         libNeurD.so. Implements the leia_lift_neurd.h lifecycle the provider
  *         uses (the Windows arm's leia_lift_neurd.cpp is D3D11
@@ -29,6 +30,17 @@
  *    dlopen("/proc/self/fd/N"): libNeurD.so finds its bundled neighbours
  *    through RUNPATH $ORIGIN, which would then point at /proc/self/fd. The
  *    root-only directory is what keeps the checked file the loaded one.
+ *
+ *  - macOS: the same module over libNeurD.dylib. Discovery: the NeurDPath
+ *    setting, the package's /Library/Application Support/Immersity/NeurD-Runtime,
+ *    NEURD_PATH, DYLD_LIBRARY_PATH, then the per-user
+ *    ~/Library/Application Support/LeiaInc/NeurD-Runtime. The signature is
+ *    Apple's: Leia's Developer ID, checked with Security.framework
+ *    (leia_sig_check_mac) plus the same root-only directory rule, enforced in
+ *    auto (every macOS release is signed). NeurD's macOS backend (OpenVINO
+ *    today) runs its GL work on its own worker as on Linux. CPU transport only:
+ *    no GPU lane on macOS yet (the runtime's macOS GPU memory is IOSURFACE,
+ *    which NeurD has no entry point for).
  *
  *  - One NeurD per process (NeurD's rule), loaded and initialised on the
  *    runtime's thread by warm() (manual activation; the provider never runs
@@ -65,7 +77,9 @@
 
 #include <dlfcn.h>
 #include <limits.h>
+#ifdef __linux__
 #include <link.h>
+#endif
 #include <stddef.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -138,6 +152,7 @@ neurd_table_size(void *lib, struct NeurD const *nd, const char **src)
 			return n;
 		}
 	}
+#ifdef __linux__
 	Dl_info info = {};
 	void *extra = nullptr;
 	if (dladdr1(nd, &info, &extra, RTLD_DL_SYMENT) == 0) {
@@ -150,6 +165,11 @@ neurd_table_size(void *lib, struct NeurD const *nd, const char **src)
 		*src = "exported table object size";
 		return (size_t)sym->st_size;
 	}
+#else
+	// Mach-O symbols carry no size. Every macOS NeurD (0.5.2 on) exports
+	// NeurD_get_table_size, so step 2 is never needed there.
+	(void)nd;
+#endif
 	*src = "unknown";
 	return 0;
 }
@@ -185,9 +205,22 @@ constexpr uint64_t kDefaultMinNeurDVersion = NEURD_MAKE_VERSION(0, 4, 6);
 //! First NeurD with per-stream properties (NeurD_set_stream_prop_*).
 constexpr uint64_t kStreamPropsVersion = NEURD_MAKE_VERSION(0, 4, 9);
 constexpr uint64_t kActivationRetryMs = 15000;
+#ifdef __APPLE__
+constexpr const char *kLibName = "libNeurD.dylib";
+//! Where the NeurD-Runtime macOS .pkg installs.
+constexpr const char *kMachineRoot = "/Library/Application Support/Immersity/NeurD-Runtime";
+//! The dynamic loader's search variable (dyld; SIP strips it for protected hosts).
+constexpr const char *kLibPathVar = "DYLD_LIBRARY_PATH";
+//! The per-user data root, relative to $HOME.
+constexpr const char *kUserDataRoot = "Library/Application Support";
+#else
 constexpr const char *kLibName = "libNeurD.so";
 //! Where the neurd-runtime .deb installs (media_sdk package.sh / NEURD_LINUX_INSTALL_DIR).
 constexpr const char *kMachineRoot = "/opt/immersity/neurd-runtime";
+constexpr const char *kLibPathVar = "LD_LIBRARY_PATH";
+//! The per-user data root, relative to $HOME, when XDG_DATA_HOME is unset.
+constexpr const char *kUserDataRoot = ".local/share";
+#endif
 constexpr const char *kUserSubdir = "LeiaInc/NeurD-Runtime";
 
 #define LIFT_WARN_ONCE(...)                                                                                    \
@@ -466,7 +499,7 @@ neurd_resolve(const char **where)
 			return f;
 		}
 	}
-	if (const char *ld = std::getenv("LD_LIBRARY_PATH"); ld != nullptr && ld[0] != '\0') {
+	if (const char *ld = std::getenv(kLibPathVar); ld != nullptr && ld[0] != '\0') {
 		std::string all(ld);
 		size_t at = 0;
 		while (at <= all.size()) {
@@ -474,7 +507,7 @@ neurd_resolve(const char **where)
 			const std::string dir = all.substr(at, colon == std::string::npos ? std::string::npos : colon - at);
 			const std::string f = dir.empty() ? std::string() : lib_at(dir);
 			if (!f.empty()) {
-				*where = "LD_LIBRARY_PATH";
+				*where = kLibPathVar;
 				return f;
 			}
 			if (colon == std::string::npos) {
@@ -485,11 +518,15 @@ neurd_resolve(const char **where)
 	}
 	{
 		std::string root;
+#ifdef __APPLE__
+		const char *xdg = nullptr; // no XDG on macOS
+#else
 		const char *xdg = std::getenv("XDG_DATA_HOME");
+#endif
 		if (xdg != nullptr && xdg[0] == '/') {
 			root = xdg;
 		} else if (const char *home = std::getenv("HOME"); home != nullptr && home[0] == '/') {
-			root = std::string(home) + "/.local/share";
+			root = std::string(home) + "/" + kUserDataRoot;
 		}
 		if (!root.empty()) {
 			const std::string f = lib_at(root + "/" + kUserSubdir);
@@ -543,9 +580,36 @@ bool
 neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::string *load_path)
 {
 	struct leia_sig_report rep;
+#ifdef __APPLE__
+	// Apple code signing instead of the Linux manifest (leia_neurd_sig_mac.c),
+	// plus the same root-only location rule. The report is filled the same way so
+	// the rest of the gate is shared.
+	memset(&rep, 0, sizeof(rep));
+	char signer[64] = {};
+	int32_t os_status = 0;
+	{
+		char real[PATH_MAX];
+		if (realpath(path.c_str(), real) != nullptr) {
+			snprintf(rep.resolved, sizeof(rep.resolved), "%s", real);
+			rep.signature = leia_sig_check_mac(rep.resolved, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer),
+			                                   &os_status);
+			rep.location_ok =
+			    leia_sig_location_ok(rep.resolved, 0u, nullptr, rep.location_why, sizeof(rep.location_why));
+		} else {
+			rep.signature = LEIA_SIG_IO_ERROR;
+			snprintf(rep.location_why, sizeof(rep.location_why), "cannot resolve %s", path.c_str());
+		}
+	}
+	const enum leia_sig_status status = leia_sig_report_status(&rep);
+	const std::string resolved = rep.resolved[0] != '\0' ? std::string(rep.resolved) : path;
+	// Every macOS NeurD release is signed: auto = enforce (the "windows" rule).
+	constexpr bool kAlwaysSigned = true;
+#else
 	leia_sig_check_posix(path.c_str(), kLeiaNeurdPublicKeys, kLeiaNeurdPublicKeyCount, 0u, nullptr, &rep);
 	const enum leia_sig_status status = leia_sig_report_status(&rep);
 	const std::string resolved = rep.resolved[0] != '\0' ? std::string(rep.resolved) : path;
+	constexpr bool kAlwaysSigned = false;
+#endif
 
 	// The pre-load version, trusted only from a root-only VERSION.txt next to a
 	// root-only library: a version claimed anywhere else cannot lower the bar.
@@ -560,7 +624,7 @@ neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::stri
 	}
 	const char *why = "";
 	const enum leia_sig_policy policy =
-	    leia_sig_decide(mode, false, rep.has_manifest, version_trusted, LEIA_SIG_VERSION(ma, mi, pa),
+	    leia_sig_decide(mode, kAlwaysSigned, rep.has_manifest, version_trusted, LEIA_SIG_VERSION(ma, mi, pa),
 	                    (uint64_t)LEIA_NEURD_MIN_SIGNED_VERSION_LINUX, &why);
 	const bool admit = leia_sig_admit(policy, status);
 
@@ -576,17 +640,25 @@ neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::stri
 	}
 	if (first) {
 		const char *loc = rep.location_ok ? "" : rep.location_why;
+#ifdef __APPLE__
+		if (status != LEIA_SIG_OK && rep.signature != LEIA_SIG_OK) {
+			U_LOG_W("Leia conversion: %s code signature: team '%s', OSStatus %d", kLibName,
+			        signer[0] != '\0' ? signer : "none", (int)os_status);
+		}
+#endif
 		if (!admit) {
-			U_LOG_W("Leia conversion: REFUSED libNeurD.so at %s: %s%s%s (policy: enforce, because %s). "
+			U_LOG_W("Leia conversion: REFUSED %s at %s: %s%s%s (policy: enforce, because %s). "
 			        "Install the Leia conversion runtime from its signed package; for development only, "
 			        "SignatureCheck=audit loads it anyway",
-			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+			        kLibName, resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc,
+			        why);
 		} else if (status != LEIA_SIG_OK) {
-			U_LOG_W("Leia conversion: libNeurD.so at %s is NOT verified: %s%s%s; loading it anyway (policy: "
+			U_LOG_W("Leia conversion: %s at %s is NOT verified: %s%s%s; loading it anyway (policy: "
 			        "audit, because %s)",
-			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+			        kLibName, resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc,
+			        why);
 		} else {
-			U_LOG_W("Leia conversion: libNeurD.so at %s verified (signed by Leia, root-owned directory)",
+			U_LOG_W("Leia conversion: %s at %s verified (signed by Leia, root-owned directory)", kLibName,
 			        resolved.c_str());
 		}
 	}
@@ -906,9 +978,8 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 		const std::string path = neurd_resolve(&where);
 		if (path.empty()) {
 			set_failed(LEIA_LIFT_MODULE_ABSENT, true, "The Leia conversion runtime is not installed.");
-			U_LOG_W("Leia conversion: libNeurD.so not found (NeurDPath / %s / NEURD_PATH / LD_LIBRARY_PATH / "
-			        "~/.local/share/%s)",
-			        kMachineRoot, kUserSubdir);
+			U_LOG_W("Leia conversion: %s not found (NeurDPath / %s / NEURD_PATH / %s / ~/%s/%s)", kLibName,
+			        kMachineRoot, kLibPathVar, kUserDataRoot, kUserSubdir);
 			return g.module_status;
 		}
 		uint32_t fma = 0, fmi = 0, fpa = 0;
@@ -933,7 +1004,7 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 		if (lib == nullptr) {
 			const char *e = dlerror();
 			set_failed(LEIA_LIFT_MODULE_LOAD_FAILED, true, "The Leia conversion runtime was found but failed to load");
-			U_LOG_W("Leia conversion: libNeurD.so at %s (%s) failed to load: %s", path.c_str(), where,
+			U_LOG_W("Leia conversion: %s at %s (%s) failed to load: %s", kLibName, path.c_str(), where,
 			        e != nullptr ? e : "?");
 			return g.module_status;
 		}

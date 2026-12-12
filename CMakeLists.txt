@@ -4,6 +4,7 @@
 # DisplayXR Leia conversion provider (runtime ADR-053):
 #   Windows       DisplayXR-LeiaConversion.dll  (D3D11 transport)
 #   desktop Linux DisplayXR-LeiaConversion.so   (CPU transport)
+#   macOS         DisplayXR-LeiaConversion.dylib (CPU transport, the Linux arm's source)
 # over Leia's NeurD module. NeurD itself (its runtime, licence check and models)
 # is an EXTERNAL prerequisite the provider finds at run time; this repo never
 # builds, links, ships or downloads it.
@@ -30,21 +31,26 @@ set(DXR_CONV_LINUX_DESKTOP FALSE)
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set(DXR_CONV_LINUX_DESKTOP TRUE)
 endif()
+# macOS builds the POSIX arm (the Linux source, CPU transport) as a .dylib.
+set(DXR_CONV_MACOS FALSE)
+if(APPLE AND NOT IOS)
+    set(DXR_CONV_MACOS TRUE)
+endif()
 
-# The provider builds on Windows and desktop Linux. Everywhere else (macOS, a
+# The provider builds on Windows, desktop Linux and macOS. Everywhere else (a
 # box without the runtime's build dependencies) only the pure layers and their
 # tests build: the policy, the CPU pixel moves, the viewpoint and depth
 # helpers. None of them needs the runtime or the NeurD headers.
 set(_dxr_conv_pure_default OFF)
-if(NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP)
+if(NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP AND NOT DXR_CONV_MACOS)
     set(_dxr_conv_pure_default ON)
 endif()
 option(DXR_CONV_PURE_TESTS_ONLY
     "Build only the pure layers and their tests: no runtime fetch, no provider binary"
     ${_dxr_conv_pure_default})
-if(NOT DXR_CONV_PURE_TESTS_ONLY AND NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP)
+if(NOT DXR_CONV_PURE_TESTS_ONLY AND NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP AND NOT DXR_CONV_MACOS)
     message(FATAL_ERROR
-        "The Leia conversion provider builds on Windows and desktop Linux only. "
+        "The Leia conversion provider builds on Windows, desktop Linux and macOS only. "
         "Configure with -DDXR_CONV_PURE_TESTS_ONLY=ON for the pure tests.")
 endif()
 
@@ -108,7 +114,7 @@ set(DXR_CONV_MIN_RUNTIME_VERSION "2.41.0" CACHE STRING
     "First runtime release with the conversion-provider ABI (API 1)")
 
 if(NOT DXR_CONV_PURE_TESTS_ONLY)
-    if(DXR_CONV_LINUX_DESKTOP)
+    if(DXR_CONV_LINUX_DESKTOP OR DXR_CONV_MACOS)
         # Headless runtime defaults, the set the runtime's scripts/build_linux.sh
         # passes: this build needs headers + aux, never a window system.
         foreach(_dxr_off
@@ -120,8 +126,16 @@ if(NOT DXR_CONV_PURE_TESTS_ONLY)
                 XRT_HAVE_OPENCV
                 XRT_HAVE_LIBUSB
                 XRT_BUILD_DRIVER_EUROC)
-            set(${_dxr_off} OFF CACHE BOOL "headless Linux default (leia-conversion)")
+            set(${_dxr_off} OFF CACHE BOOL "headless POSIX default (leia-conversion)")
         endforeach()
+        if(DXR_CONV_MACOS)
+            # The runtime's bundled cJSON, never a Homebrew one: the provider links
+            # aux_util statically and must not depend on /opt/homebrew at run time.
+            # Hide the package from every find_package (the runtime's and the MCP
+            # SDK's), so no target adds Homebrew's cJSON.h ahead of the bundled one.
+            set(CMAKE_DISABLE_FIND_PACKAGE_cJSON ON CACHE BOOL "bundled cJSON (leia-conversion, macOS)")
+            set(DISPLAYXR_MCP_USE_VENDORED_CJSON ON CACHE BOOL "bundled cJSON (leia-conversion, macOS)")
+        endif()
     endif()
 
     if(DXR_RUNTIME_SOURCE_DIR)

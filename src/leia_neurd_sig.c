@@ -104,7 +104,11 @@ leia_sig_decide(enum leia_sig_mode mode,
 		return LEIA_SIG_POLICY_ENFORCE;
 	}
 	if (windows) {
+#ifdef __APPLE__
+		*why = "every macOS release of the Leia conversion runtime is signed";
+#else
 		*why = "every Windows release of the Leia conversion runtime is signed";
+#endif
 		return LEIA_SIG_POLICY_ENFORCE;
 	}
 	if (has_manifest) {
