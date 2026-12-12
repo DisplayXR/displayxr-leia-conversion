@@ -80,8 +80,12 @@ struct leia_conv_vk_image
  * As leia_lift_neurd_convert_cpu, GPU to GPU: RGBA8 @p in on stream @p id into
  * the RGBA8 side-by-side @p views target (2 x width by height), with the same
  * parameters and camera, through NeurD_convert_stream_vk_ex. Needs the status'
- * vk_interop. No float depth on this path (the stream's aux depth is not
- * refreshed). [S] only. Never throws.
+ * vk_interop. With the status' vk_depth the stream's float depth comes from the
+ * same inference: resampled by NeurD into the R32F @p depth target (any size;
+ * NULL: none written) when the runtime asked for aux depth, and
+ * leia_lift_neurd_get_depth describes it (resource NULL: the texels are in
+ * @p depth). *@p depth_written (may be NULL) says whether @p depth was written.
+ * Without vk_depth no depth is refreshed on this path. [S] only. Never throws.
  */
 bool
 leia_lift_neurd_convert_vk(struct leia_lift_neurd *lift,
@@ -90,7 +94,9 @@ leia_lift_neurd_convert_vk(struct leia_lift_neurd *lift,
                            const struct leia_lift_neurd_params *params,
                            const float *viewpoints_m,
                            uint32_t viewpoint_floats,
-                           const struct leia_conv_vk_image *views);
+                           const struct leia_conv_vk_image *views,
+                           const struct leia_conv_vk_image *depth,
+                           bool *depth_written);
 
 #ifdef __cplusplus
 }
