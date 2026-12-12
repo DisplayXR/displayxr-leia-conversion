@@ -328,6 +328,9 @@ struct leia_lift_neurd_status
 	//! POSIX arm, READY: the loaded NeurD converts GPU images shared as OPAQUE_FD
 	//! (NeurD_convert_stream_vk_ex, RGBA8 in and out). Always false on Windows.
 	bool vk_interop;
+	//! POSIX arm, READY: ...and returns the float depth of the same inference on that
+	//! lane, into an R32F OPAQUE_FD target (NeurD >= 0.5.2). Always false on Windows.
+	bool vk_depth;
 };
 
 void

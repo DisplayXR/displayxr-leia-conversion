@@ -375,8 +375,11 @@ bool
 views_vk(const struct snapshot &s)
 {
 #ifdef DXR_LEIA_NEURD_HAS_VK
+	// With depth on the GPU lane (NeurD >= 0.5.2) both lanes return it; without, the
+	// GPU lane is offered only when no lane has depth (the CPU lane's OpenVINO depth
+	// would otherwise go missing whenever the runtime picked the GPU lane).
 	return s.activated && s.status.module_status == LEIA_LIFT_MODULE_READY && s.status.vk_interop &&
-	       !views_have_depth(s);
+	       (s.status.vk_depth || !views_have_depth(s));
 #else
 	(void)s;
 	return false;
@@ -1210,14 +1213,29 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	struct leia_conv_bgr8_image res = {};
 	const uint64_t t_packed = tm_now_ns();
 	bool conv_ok;
+	bool gpu_depth_written = false; //!< NeurD resampled this frame's depth into out->depth
 	if (gpu) {
 		const struct xrt_conv_image &t = out->views;
 		const struct leia_conv_vk_image vin = {(int)img.handle,  img.import_key, img.byte_size,
 		                                       img.width,        img.height,     img.row_stride};
 		const struct leia_conv_vk_image vviews = {(int)t.handle, t.import_key, t.byte_size,
 		                                          t.width,       t.height,     t.row_stride};
+		// The runtime's depth target on the same lane: NeurD resamples the depth into
+		// it (any size). A host one cannot be written from the GPU lane.
+		const struct xrt_conv_image &dt = out->depth;
+		const bool gpu_depth = s.want_depth && dt.memory_kind == XRT_CONV_MEM_VK_OPAQUE_FD &&
+		                       dt.format == XRT_CONV_FMT_R32_FLOAT && dt.array_layer == 0 && dt.width != 0 &&
+		                       dt.height != 0 && (uint64_t)dt.row_stride >= (uint64_t)dt.width * 4u &&
+		                       (uint64_t)dt.row_stride * dt.height <= dt.byte_size;
+		if (s.want_depth && dt.memory_kind != 0 && !gpu_depth) {
+			LIFT_LOG_ONCE("Leia conversion: GPU lane depth target (kind 0x%x, %ux%u, format %u) not writable "
+			              "(R32_FLOAT OPAQUE_FD only): views without depth",
+			              dt.memory_kind, dt.width, dt.height, dt.format);
+		}
+		const struct leia_conv_vk_image vdepth = {(int)dt.handle, dt.import_key, dt.byte_size,
+		                                          dt.width,       dt.height,     dt.row_stride};
 		conv_ok = leia_lift_neurd_convert_vk(d->lift, s.lift_id, &vin, &lp, vfloats > 0 ? vps : nullptr, vfloats,
-		                                     &vviews);
+		                                     &vviews, gpu_depth ? &vdepth : nullptr, &gpu_depth_written);
 	} else {
 		conv_ok =
 		    leia_lift_neurd_convert_cpu(d->lift, s.lift_id, &src, &lp, vfloats > 0 ? vps : nullptr, vfloats, &res);
@@ -1254,12 +1272,17 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 		vi->baseline_m = b;
 	}
 	struct leia_lift_neurd_depth dd = {};
-	if (s.want_depth && out->depth.memory_kind != 0 && leia_lift_neurd_get_depth(d->lift, s.lift_id, &dd) &&
-	    dd.resource != nullptr) {
+	// CPU lane: the host depth, resampled here into the host target. GPU lane: NeurD
+	// already resampled it into the target; dd (resource NULL) describes it.
+	const bool have_dd = s.want_depth && out->depth.memory_kind != 0 &&
+	                     leia_lift_neurd_get_depth(d->lift, s.lift_id, &dd) &&
+	                     (gpu ? gpu_depth_written : dd.resource != nullptr);
+	if (have_dd) {
 		const struct xrt_conv_image &t = out->depth;
-		if (t.memory_kind != XRT_CONV_MEM_CPU || t.cpu_ptr == nullptr || t.array_layer != 0 ||
-		    !leia_conv_cpu_write_depth(static_cast<const float *>(dd.resource), dd.width, dd.height, dd.width * 4u,
-		                               t.cpu_ptr, t.byte_size, t.width, t.height, t.row_stride, t.format)) {
+		if (!gpu && (t.memory_kind != XRT_CONV_MEM_CPU || t.cpu_ptr == nullptr || t.array_layer != 0 ||
+		             !leia_conv_cpu_write_depth(static_cast<const float *>(dd.resource), dd.width, dd.height,
+		                                        dd.width * 4u, t.cpu_ptr, t.byte_size, t.width, t.height,
+		                                        t.row_stride, t.format))) {
 			LIFT_LOG_ONCE("Leia conversion: depth target (kind 0x%x, %ux%u, format %u) not writable",
 			              t.memory_kind, t.width, t.height, t.format);
 			return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
