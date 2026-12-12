@@ -801,6 +801,12 @@ struct lift_stream
 	uint32_t vp_logged = ~0u;   //!< viewpoint contract last logged
 	bool depth_valid = false;   //!< depth_out describes the last convert's depth
 	struct leia_lift_neurd_depth depth_out = {};
+	// TimingLog diagnostics (plane_record): where the off-axis screen plane sat over the window.
+	uint64_t plane_window_ns = 0;
+	uint32_t plane_n = 0;
+	float plane_min_mm = 0.0f, plane_max_mm = 0.0f, plane_sum_mm = 0.0f, plane_relief_mm = 0.0f;
+	float nd_conv_min = 0.0f, nd_conv_max = 0.0f;
+	bool plane_auto = false;
 };
 
 struct leia_lift_neurd
@@ -1295,6 +1301,96 @@ log_camera(lift_stream *s,
 	                         : "the runtime passed no rect-relative viewpoint policy / rect size");
 }
 
+//! TimingLog setting (seconds between diagnostic lines; 0 = off), read once.
+int64_t
+plane_log_period_s()
+{
+	static const int64_t period = [] {
+		char v[16] = {};
+		if (!setting_lookup("TimingLog", v, sizeof(v))) {
+			return (int64_t)0;
+		}
+		char *end = nullptr;
+		const long n = strtol(v, &end, 10);
+		return (end != v && n >= 0 && n <= 3600) ? (int64_t)n : (int64_t)0;
+	}();
+	return period;
+}
+
+/*!
+ * TimingLog diagnostics of the off-axis camera: every TimingLog seconds, one line
+ * per stream with where the screen plane sat (mm behind the nearest relief plane:
+ * min / mean / max over the window) and the convergence NeurD reported for the
+ * frames (it anchors the AUTO plane). A plane that moves over the window is
+ * auto-convergence at work; a fixed one is a fixed convergence.
+ */
+void
+plane_record(lift_stream *s, bool auto_conv, const struct leia_lift_oa_screen &sc, float nd_convergence)
+{
+	const int64_t period = plane_log_period_s();
+	if (period == 0) {
+		return;
+	}
+	const float c_mm = sc.convergence_depth_m * 1000.0f;
+	const uint64_t now = now_ns();
+	if (s->plane_n == 0) {
+		s->plane_window_ns = now;
+		s->plane_min_mm = s->plane_max_mm = c_mm;
+		s->plane_sum_mm = 0.0f;
+		s->nd_conv_min = s->nd_conv_max = nd_convergence;
+	}
+	s->plane_n++;
+	s->plane_sum_mm += c_mm;
+	s->plane_min_mm = std::min(s->plane_min_mm, c_mm);
+	s->plane_max_mm = std::max(s->plane_max_mm, c_mm);
+	s->nd_conv_min = std::min(s->nd_conv_min, nd_convergence);
+	s->nd_conv_max = std::max(s->nd_conv_max, nd_convergence);
+	s->plane_relief_mm = sc.depth_scale_m * 1000.0f;
+	s->plane_auto = auto_conv;
+	if (now - s->plane_window_ns < (uint64_t)period * 1000000000ull) {
+		return;
+	}
+	U_LOG_W("Leia conversion: stream %llu off-axis plane %.1f mm behind the nearest relief plane (min %.1f, "
+	        "max %.1f; relief %.0f mm) over %u frames; NeurD convergence %.4f..%.4f (%s)",
+	        (unsigned long long)s->id, (double)(s->plane_sum_mm / (float)s->plane_n), (double)s->plane_min_mm,
+	        (double)s->plane_max_mm, (double)s->plane_relief_mm, s->plane_n, (double)s->nd_conv_min,
+	        (double)s->nd_conv_max, s->plane_auto ? "AUTO: the plane follows it" : "fixed by the app");
+	s->plane_n = 0;
+}
+
+/*!
+ * The off-axis AUTO anchor of a convert that brought no depth (the GPU lane never asks for it,
+ * the CPU lane only for aux depth or the metric scale): NeurD's convergence for the stream, read
+ * back after the convert, as the Windows module does. While NEURD_PROP_AUTO_CONVERGENCE is on it
+ * is NeurD's auto-convergence of that inference (kept per stream, since this module sets the
+ * stream's NEURD_PROP_CONVERGENCE), and it anchors the next frame's screen plane. When NeurD
+ * can't say, the anchor stays as it was (mid-depth until NeurD has said once).
+ *
+ * Returns the convergence NeurD rendered with, for the TimingLog line: under a fixed convergence,
+ * the one this module set (@p nd_conv); 0 when NeurD can't say.
+ */
+float
+anchor_from_nd_convergence(lift_stream *s, bool auto_conv, float nd_conv)
+{
+	if (!auto_conv) {
+		s->auto_zero_h = 0.0f;
+		return nd_conv;
+	}
+	float c = 0.0f;
+	enum NeurD_status st = NEURD_UNAVAILABLE_OUTDATED_RUNTIME;
+	if (g.stream_props && !s->sp_off && LEIA_NEURD_HAS(g.nd, get_stream_prop_1f)) {
+		st = NeurD_get_stream_prop_1f(g.nd, s->ns, NEURD_PROP_CONVERGENCE, &c);
+	}
+	if (st != NEURD_SUCCESS && LEIA_NEURD_HAS(g.nd, get_prop_1f)) {
+		st = NeurD_get_prop_1f(g.nd, NEURD_PROP_CONVERGENCE, &c);
+	}
+	if (st != NEURD_SUCCESS) {
+		return 0.0f;
+	}
+	s->auto_zero_h = leia_lift_nd_legacy_zero_h(c);
+	return c;
+}
+
 } // namespace
 
 namespace {
@@ -1604,6 +1700,11 @@ convert_impl(struct leia_lift_neurd *lift,
 	log_camera(s, dp, use_oa, runtime_vp, converted && !use_oa, sc,
 	           vk ? "convert_stream_vk_ex" : "convert_stream_cpu_ex");
 	if (vk) {
+		// No depth on this path: NeurD's convergence, read back after the convert, anchors the
+		// next frame's off-axis AUTO screen plane, so the plane follows NeurD's auto-convergence.
+		if (converted && use_oa) {
+			plane_record(s, auto_conv, sc, anchor_from_nd_convergence(s, auto_conv, nd_conv));
+		}
 		g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
 		return true;
 	}
@@ -1660,6 +1761,9 @@ convert_impl(struct leia_lift_neurd *lift,
 			}
 			s->depth_valid = true;
 		}
+	} else if (converted && use_oa) {
+		// No depth with this convert: the anchor comes from NeurD's convergence, as on the GPU lane.
+		(void)anchor_from_nd_convergence(s, auto_conv, nd_conv);
 	}
 #endif
 
