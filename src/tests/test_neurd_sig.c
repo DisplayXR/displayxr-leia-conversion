@@ -11,10 +11,17 @@
  * world-writable directory and a wrong owner. RFC 8032 vectors pin the
  * algorithm to pure Ed25519, the one `openssl pkeyutl -sign -rawin` produces.
  *
+ * On macOS, the Apple code-signature check (leia_sig_check_mac) against
+ * files every Mac has: an Apple platform binary and this ad-hoc-signed test
+ * (both refused: not Leia's team), a plain file (unsigned); and, when the
+ * NeurD runtime package is installed, its libNeurD.dylib (OK) and a modified
+ * copy (refused).
+ *
  *   test_neurd_sig                         the tests
  *   test_neurd_sig verify <file> <key-hex> one check, for the OpenSSL interop
  *                                          test (tests/neurd_sig_openssl.sh);
  *                                          prints the status, exit 0 when OK
+ *   test_neurd_sig verify-mac <file>       macOS: one code-signature check
  */
 
 #include "leia_neurd_sig.h"
@@ -526,6 +533,93 @@ verify_cli(const char *file, const char *key_hex)
 
 #endif // !_WIN32
 
+#ifdef __APPLE__
+
+/*
+ *
+ * macOS: Apple code signing.
+ *
+ */
+
+static const char kNeurdMacLib[] = "/Library/Application Support/Immersity/NeurD-Runtime/libNeurD.dylib";
+
+static void
+test_mac(const char *self)
+{
+	char signer[64];
+	int32_t os = 0;
+
+	CHECK(leia_sig_check_mac(NULL, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os) == LEIA_SIG_IO_ERROR);
+	CHECK(leia_sig_check_mac("/bin/ls", NULL, signer, sizeof(signer), &os) == LEIA_SIG_IO_ERROR);
+
+	// An Apple platform binary: validly signed, not by Leia's team.
+	CHECK(leia_sig_check_mac("/bin/ls", LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os) ==
+	      LEIA_SIG_OTHER_SIGNER);
+
+	// This test, ad-hoc signed by the linker (arm64) or unsigned (x86_64): never OK.
+	char real[PATH_MAX];
+	if (realpath(self, real) != NULL) {
+		const enum leia_sig_status st = leia_sig_check_mac(real, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os);
+		CHECK(st == LEIA_SIG_OTHER_SIGNER || st == LEIA_SIG_UNSIGNED);
+		CHECK(!leia_sig_admit(LEIA_SIG_POLICY_ENFORCE, st));
+	}
+
+	// Not code at all.
+	char plain[PATH_MAX + 32];
+	path_join(plain, sizeof(plain), g_root, "plain.dylib");
+	write_file(plain, "not a library\n", 14);
+	CHECK(leia_sig_check_mac(plain, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os) == LEIA_SIG_UNSIGNED);
+	CHECK(signer[0] == '\0');
+
+	// The installed NeurD runtime, when this Mac has it (CI does not): Leia's, and a
+	// one-byte edit of a copy is caught.
+	if (access(kNeurdMacLib, R_OK) != 0) {
+		printf("SKIP macOS NeurD runtime not installed (%s)\n", kNeurdMacLib);
+		return;
+	}
+	CHECK(leia_sig_check_mac(kNeurdMacLib, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os) == LEIA_SIG_OK);
+	CHECK(strcmp(signer, LEIA_NEURD_MAC_TEAM_ID) == 0);
+	CHECK(leia_sig_check_mac(kNeurdMacLib, "AAAAAAAAAA", signer, sizeof(signer), &os) == LEIA_SIG_OTHER_SIGNER);
+
+	FILE *in = fopen(kNeurdMacLib, "rb");
+	CHECK(in != NULL);
+	if (in == NULL) {
+		return;
+	}
+	fseek(in, 0, SEEK_END);
+	const long n = ftell(in);
+	fseek(in, 0, SEEK_SET);
+	uint8_t *bytes = n > 0 ? (uint8_t *)malloc((size_t)n) : NULL;
+	const bool got = bytes != NULL && fread(bytes, 1, (size_t)n, in) == (size_t)n;
+	fclose(in);
+	CHECK(got);
+	if (got) {
+		char copy[PATH_MAX + 32];
+		path_join(copy, sizeof(copy), g_root, "libNeurD.dylib");
+		write_file(copy, bytes, (size_t)n);
+		// The unmodified copy still verifies (the location rule is the caller's).
+		CHECK(leia_sig_check_mac(copy, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os) == LEIA_SIG_OK);
+		bytes[n / 2] ^= 0x01; // a byte of code / data, covered by a page hash
+		write_file(copy, bytes, (size_t)n);
+		const enum leia_sig_status st = leia_sig_check_mac(copy, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os);
+		CHECK(st != LEIA_SIG_OK);
+		printf("macOS: modified copy -> %s (OSStatus %d)\n", leia_sig_status_str(st), (int)os);
+	}
+	free(bytes);
+}
+
+static int
+verify_mac_cli(const char *file)
+{
+	char signer[64];
+	int32_t os = 0;
+	const enum leia_sig_status st = leia_sig_check_mac(file, LEIA_NEURD_MAC_TEAM_ID, signer, sizeof(signer), &os);
+	printf("%s (team '%s', OSStatus %d)\n", st == LEIA_SIG_OK ? "OK" : leia_sig_status_str(st), signer, (int)os);
+	return st == LEIA_SIG_OK ? 0 : 1;
+}
+
+#endif // __APPLE__
+
 int
 main(int argc, char **argv)
 {
@@ -533,7 +627,13 @@ main(int argc, char **argv)
 	if (argc == 4 && strcmp(argv[1], "verify") == 0) {
 		return verify_cli(argv[2], argv[3]);
 	}
-#else
+#endif
+#ifdef __APPLE__
+	if (argc == 3 && strcmp(argv[1], "verify-mac") == 0) {
+		return verify_mac_cli(argv[2]);
+	}
+#endif
+#ifdef _WIN32
 	(void)argc;
 	(void)argv;
 #endif
@@ -555,6 +655,9 @@ main(int argc, char **argv)
 	}
 	CHECK(chmod(g_root, 0700) == 0);
 	test_manifest();
+#ifdef __APPLE__
+	test_mac(argv[0]);
+#endif
 	rm_tree(g_root);
 #endif
 	if (g_fail != 0) {
