@@ -81,9 +81,20 @@ add_test(NAME test_neurd_sig COMMAND test_neurd_sig)
 # Format interop with the signer NeurD's packaging uses: an OpenSSL-made key
 # signs a sha512sum manifest with `openssl pkeyutl -sign -rawin`, and the check
 # accepts it (and refuses a modified file). Needs openssl >= 3 and sha512sum.
-find_program(LEIA_OPENSSL openssl)
+# macOS: /usr/bin/openssl is LibreSSL (no `pkeyutl -rawin`); prefer Homebrew's
+# OpenSSL 3 when present, and skip the test when only an older one exists.
+find_program(LEIA_OPENSSL openssl HINTS /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin)
 find_program(LEIA_SHA512SUM NAMES sha512sum gsha512sum)
-if(NOT WIN32 AND LEIA_OPENSSL AND LEIA_SHA512SUM)
+set(_lc_openssl3 FALSE)
+if(LEIA_OPENSSL)
+    execute_process(COMMAND "${LEIA_OPENSSL}" version OUTPUT_VARIABLE _lc_ossl_ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_lc_ossl_ver MATCHES "^OpenSSL ([3-9]|[1-9][0-9])\\.")
+        set(_lc_openssl3 TRUE)
+    else()
+        message(STATUS "test_neurd_sig_openssl skipped: '${LEIA_OPENSSL}' is not OpenSSL >= 3 (${_lc_ossl_ver})")
+    endif()
+endif()
+if(NOT WIN32 AND _lc_openssl3 AND LEIA_SHA512SUM)
     add_test(NAME test_neurd_sig_openssl
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/neurd_sig_openssl.sh"
                 $<TARGET_FILE:test_neurd_sig> "${LEIA_OPENSSL}" "${LEIA_SHA512SUM}")
