@@ -127,7 +127,11 @@ test_licence(void)
 	CHECK(leia_conv_licence_class("", "") == LEIA_CONV_LICENCE_UNKNOWN);
 	CHECK(leia_conv_licence_class("", "Some Module") == LEIA_CONV_LICENCE_UNKNOWN);
 	CHECK(leia_conv_licence_class("License: internal use only", NULL) == LEIA_CONV_LICENCE_RESEARCH_ONLY);
-	CHECK(leia_conv_licence_class("", "Module-INTERNAL") == LEIA_CONV_LICENCE_RESEARCH_ONLY);
+	// The product name alone never says research: it is UNKNOWN until the
+	// licence line (which knows the edition) is printed.
+	CHECK(leia_conv_licence_class("", "Module-INTERNAL") == LEIA_CONV_LICENCE_UNKNOWN);
+	CHECK(leia_conv_licence_class(NULL, "Module (evaluation)") == LEIA_CONV_LICENCE_UNKNOWN);
+	CHECK(leia_conv_licence_class("License: internal use only", "Module") == LEIA_CONV_LICENCE_RESEARCH_ONLY);
 	CHECK(leia_conv_licence_class("License: non-commercial", "") == LEIA_CONV_LICENCE_RESEARCH_ONLY);
 	CHECK(leia_conv_licence_class("License: research", "") == LEIA_CONV_LICENCE_RESEARCH_ONLY);
 	CHECK(leia_conv_licence_class("License: evaluation copy", "") == LEIA_CONV_LICENCE_RESEARCH_ONLY);

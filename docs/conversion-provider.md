@@ -166,8 +166,12 @@ is no value that skips the check: every load logs its outcome.
 ## Licence class
 
 From the module's **own** words, never invented: its licence line once it has printed one, else
-its file's product name. A module that calls itself internal / non-commercial / research /
-evaluation is `RESEARCH_ONLY`; one that says commercial is `COMMERCIAL`; otherwise `UNKNOWN`.
+its file's product name. A licence line that says internal / non-commercial / research /
+evaluation is `RESEARCH_ONLY`; words that say commercial are `COMMERCIAL`; otherwise `UNKNOWN`.
+Before NeurD has checked its licence (the first warm), only the product name is known, and one
+file serves every edition, so a restrictive word there gives `UNKNOWN`, not `RESEARCH_ONLY`:
+a Leia-edition install with a Leia display read "research" until its first use. Selection is
+the same either way (both classes are gated alike); only the label changes.
 The runtime selects `RESEARCH_ONLY` and `UNKNOWN` only with its `AllowResearchOnly` opt-in, which
 signed DisplayXR installers never write (ADR-053 decision 2 (e)). An internal build of the module
 therefore needs that opt-in on the box; the module's own installer may set it for an internal
