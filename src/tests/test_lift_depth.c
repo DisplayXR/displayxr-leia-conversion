@@ -33,8 +33,13 @@ test_zero_h_and_depth(void)
 	// Legacy renderer: convergence 0 -> zero disparity at mid-depth (h 0.5);
 	// +-0.1 -> the ends of the normalised range.
 	CHECK(NEAR(leia_lift_nd_legacy_zero_h(0.0f), 0.5f));
-	CHECK(NEAR(leia_lift_nd_legacy_zero_h(0.1f), 0.0f));
 	CHECK(NEAR(leia_lift_nd_legacy_zero_h(-0.1f), 1.0f));
+	// NeurD's range is [-0.2, 0.2]: past +-0.1 the plane stays at the end, never "unknown" (0).
+	CHECK(leia_lift_nd_legacy_zero_h(0.1f) > 0.0f && leia_lift_nd_legacy_zero_h(0.1f) <= 1e-3f);
+	CHECK(leia_lift_nd_legacy_zero_h(0.2f) > 0.0f && leia_lift_nd_legacy_zero_h(0.2f) <= 1e-3f);
+	CHECK(NEAR(leia_lift_nd_legacy_zero_h(-0.2f), 1.0f));
+	CHECK(leia_lift_nd_legacy_zero_h(NAN) == 0.0f);
+	CHECK(leia_lift_nd_legacy_zero_h(INFINITY) == 0.0f);
 
 	// Metric (S = 100): h 0.5 -> raw 127.5 -> 0.784 m; h 1 -> near (0.39 m).
 	CHECK(NEAR_REL(leia_lift_depth_from_h(LEIA_LIFT_DEPTH_UNITS_METRIC, 100.0f, 0.5f), 100.0f / 127.5f));
