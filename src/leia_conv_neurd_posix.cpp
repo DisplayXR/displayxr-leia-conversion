@@ -623,6 +623,9 @@ struct global
 	//! NeurD_convert_stream_vk_ex is present and the active backend imports
 	//! OPAQUE_FD RGBA8 rows (NeurD_get_vk_caps): the runtime's GPU lane.
 	bool vk = false;
+	//! ...and returns the float depth of the same inference on it (NeurD >= 0.5.2,
+	//! NeurD_vk_caps::depth_pix_fmts): resampled into an R32F target of the runtime's.
+	bool vk_depth = false;
 	uint64_t latency_ns = 0;
 	uint64_t next_retry_ms = 0;
 	knobs k;
@@ -662,9 +665,10 @@ struct vk_import
 	uint64_t last_use;
 };
 //! Cache entries per live stream: its two input slots and three output sets
-//! (displayxr-runtime#2954), with room for a reallocation in flight. Fewer would
-//! re-import an image every frame once a second stream runs.
-constexpr size_t kVkImportsPerStream = 8;
+//! (displayxr-runtime#2954) of views and, with aux depth, depth, with room for a
+//! reallocation in flight. Fewer would re-import an image every frame once a
+//! second stream runs.
+constexpr size_t kVkImportsPerStream = 12;
 std::vector<vk_import> g_vk_cache;
 uint64_t g_vk_tick = 0;
 
@@ -677,6 +681,22 @@ vk_release_all_locked()
 		}
 	}
 	g_vk_cache.clear();
+}
+
+//! Evicts least recently used imports until the cache holds at most @p cap. g.mtx held.
+void
+vk_trim_locked(size_t cap)
+{
+	while (g_vk_cache.size() > cap) {
+		auto lru = g_vk_cache.begin();
+		for (auto it = g_vk_cache.begin(); it != g_vk_cache.end(); ++it) {
+			if (it->last_use < lru->last_use) {
+				lru = it;
+			}
+		}
+		NeurD_release_vk_image(g.nd, lru->img);
+		g_vk_cache.erase(lru);
+	}
 }
 
 //! The NeurD import of @p im for @p usage (importing it the first time), the cache
@@ -706,17 +726,7 @@ vk_import_locked(const struct leia_conv_vk_image *im, uint32_t usage, size_t liv
 		g_vk_cache.erase(it);
 		break;
 	}
-	const size_t cap = std::max<size_t>(1, live_streams) * kVkImportsPerStream;
-	while (g_vk_cache.size() >= cap) {
-		auto lru = g_vk_cache.begin();
-		for (auto it = g_vk_cache.begin(); it != g_vk_cache.end(); ++it) {
-			if (it->last_use < lru->last_use) {
-				lru = it;
-			}
-		}
-		NeurD_release_vk_image(g.nd, lru->img);
-		g_vk_cache.erase(lru);
-	}
+	vk_trim_locked(std::max<size_t>(1, live_streams) * kVkImportsPerStream - 1); // room for this one
 	struct NeurD_vk_image_desc d = {};
 	d.struct_size = (uint32_t)sizeof(d);
 	d.handle_type = NEURD_VK_HANDLE_OPAQUE_FD;
@@ -726,16 +736,25 @@ vk_import_locked(const struct leia_conv_vk_image *im, uint32_t usage, size_t liv
 	d.width = (int32_t)im->width;
 	d.height = (int32_t)im->height;
 	d.stride = (int32_t)im->stride;
+#ifdef DXR_LEIA_NEURD_HAS_VK_DEPTH
+	d.pix_fmt = usage == NEURD_VK_USAGE_DEPTH ? NEURD_PIXEL_FORMAT_R32F : NEURD_PIXEL_FORMAT_RGBA8;
+#else
 	d.pix_fmt = NEURD_PIXEL_FORMAT_RGBA8;
+#endif
 	d.drm_modifier = NEURD_DRM_FORMAT_MOD_LINEAR;
 	d.usage = usage;
 	d.flags = 0; // the runtime's POSIX lane memory is never a dedicated allocation
 	struct NeurD_vk_image *img = nullptr;
 	const enum NeurD_status st = NeurD_import_vk_image(g.nd, &d, &img);
 	if (st != NEURD_SUCCESS || img == nullptr) {
-		U_LOG_W("Leia conversion: NeurD_import_vk_image (%ux%u stride %u, %llu bytes, %s) -> %s", im->width,
-		        im->height, im->stride, (unsigned long long)im->allocation_size,
-		        usage == NEURD_VK_USAGE_INPUT ? "input" : "views", status_str(st));
+		// A failing import is retried every frame: log the first and then every 300th.
+		static uint32_t failures = 0;
+		if (++failures == 1 || failures % 300 == 0) {
+			U_LOG_W("Leia conversion: NeurD_import_vk_image (%ux%u stride %u, %llu bytes, %s) -> %s (%u failure(s))",
+			        im->width, im->height, im->stride, (unsigned long long)im->allocation_size,
+			        usage == NEURD_VK_USAGE_INPUT ? "input" : usage == NEURD_VK_USAGE_VIEWS ? "views" : "depth",
+			        status_str(st), failures);
+		}
 		return nullptr;
 	}
 	g_vk_cache.push_back({im->key, usage, im->width, im->height, im->stride, im->allocation_size, img, ++g_vk_tick});
@@ -801,6 +820,7 @@ struct lift_stream
 	float metric_scale = 0.0f;  //!< metric model's inverse_depth_scale once seen; 0 = relative / unknown
 	uint32_t cam_logged = ~0u;  //!< camera path last logged
 	uint32_t vp_logged = ~0u;   //!< viewpoint contract last logged
+	bool vk_depth_off = false;  //!< a GPU-lane depth request cost a frame: no more on this stream
 	bool depth_valid = false;   //!< depth_out describes the last convert's depth
 	struct leia_lift_neurd_depth depth_out = {};
 	// TimingLog diagnostics (plane_record): where the off-axis screen plane sat over the window.
@@ -1056,9 +1076,9 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 #else
 	g.cpu_ex = false;
 #endif
-	g.float_depth = g.cpu_ex && be == NEURD_BACKEND_OPENVINO;
 	g.offaxis_ok = true;
 	g.vk = false;
+	g.vk_depth = false;
 #ifdef DXR_LEIA_NEURD_HAS_VK
 	if (g.cpu_ex && LEIA_NEURD_HAS(nd, get_vk_caps) && LEIA_NEURD_HAS(nd, import_vk_image) &&
 	    LEIA_NEURD_HAS(nd, release_vk_image) && LEIA_NEURD_HAS(nd, convert_stream_vk_ex)) {
@@ -1068,12 +1088,23 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 			g.vk = (vc.handle_types & (1u << NEURD_VK_HANDLE_OPAQUE_FD)) != 0 &&
 			       (vc.input_pix_fmts & (1u << NEURD_PIXEL_FORMAT_RGBA8)) != 0 &&
 			       (vc.views_pix_fmts & (1u << NEURD_PIXEL_FORMAT_RGBA8)) != 0;
+#ifdef DXR_LEIA_NEURD_HAS_VK_DEPTH
+			// A NeurD older than the header leaves the member it does not know at 0.
+			g.vk_depth = g.vk && (vc.depth_pix_fmts & (1u << NEURD_PIXEL_FORMAT_R32F)) != 0;
+#endif
 		}
-		U_LOG_W("Leia conversion: NeurD GPU interop (_vk): %s (handle types 0x%x, input fmts 0x%x, views fmts 0x%x)",
+		U_LOG_W("Leia conversion: NeurD GPU interop (_vk): %s%s (handle types 0x%x, input fmts 0x%x, views fmts "
+		        "0x%x)",
 		        g.vk ? "OPAQUE_FD RGBA8 -> the runtime's GPU lane" : "not usable on this backend",
-		        vc.handle_types, vc.input_pix_fmts, vc.views_pix_fmts);
+		        g.vk ? (g.vk_depth ? ", float depth on it" : ", no float depth on it") : "", vc.handle_types,
+		        vc.input_pix_fmts, vc.views_pix_fmts);
 	}
 #endif
+	// Float depth on the CPU lane (cpu_ex): OpenVINO reads its raw output back; CUDA reads its
+	// converter's back from NeurD 0.5.2 (media_sdk#684), the release that also brought depth on
+	// the GPU lane, which therefore marks it. Depth is advertised only where every lane offered
+	// delivers it (views_vk).
+	g.float_depth = g.cpu_ex && (be == NEURD_BACKEND_OPENVINO || (be == NEURD_BACKEND_CUDA && g.vk_depth));
 	g.module_status = LEIA_LIFT_MODULE_READY;
 	g.network_retry = false;
 	g.recheckable = false;
@@ -1117,7 +1148,9 @@ leia_lift_neurd_get_status(struct leia_lift_neurd *lift, struct leia_lift_neurd_
 	// on OpenVINO, the off-axis camera, NeurD owns AUTO). The plain CPU convert
 	// returns views only and the runtime keeps AUTO.
 	const bool ready = g.module_status == LEIA_LIFT_MODULE_READY;
-	out->float_depth = ready && g.float_depth;
+	// Float depth on either lane: the CPU lane's (OpenVINO) or the GPU lane's.
+	out->float_depth = ready && (g.float_depth || g.vk_depth);
+	out->vk_depth = ready && g.vk_depth;
 	out->metric_depth = out->float_depth && g.k.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY;
 	out->offaxis = ready && g.cpu_ex && g.k.offaxis && g.offaxis_ok;
 	out->own_autoconv = ready && g.cpu_ex;
@@ -1154,13 +1187,14 @@ leia_lift_neurd_stream_create(struct leia_lift_neurd *lift,
 	// As the Windows module: the float depth of each convert when the runtime asked
 	// for it, or when the metric off-axis camera needs the model's scale.
 	const bool metric_oa = g.k.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY && g.cpu_ex && g.k.offaxis;
-	if (g.float_depth && (s.aux_depth || metric_oa)) {
+	if ((g.float_depth || g.vk_depth) && (s.aux_depth || metric_oa)) {
 		s.retain = true;
-		U_LOG_W("Leia conversion: stream %llu float depth per convert (NeurD_convert_stream_cpu_ex, %s)",
-		        (unsigned long long)s.id, s.aux_depth ? "aux depth requested" : "metric off-axis scale");
+		U_LOG_W("Leia conversion: stream %llu float depth per convert (%s%s%s, %s)", (unsigned long long)s.id,
+		        g.float_depth ? "convert_stream_cpu_ex" : "", g.float_depth && g.vk_depth ? " / " : "",
+		        g.vk_depth ? "convert_stream_vk_ex" : "", s.aux_depth ? "aux depth requested" : "metric off-axis scale");
 	} else if (s.aux_depth) {
 		LIFT_WARN_ONCE("Leia conversion: aux depth requested but NeurD has no float depth here (needs >= 0.5.0 "
-		               "convert_stream_cpu_ex on OpenVINO) — none will be returned");
+		               "convert_stream_cpu_ex on OpenVINO, or >= 0.5.2 convert_stream_vk_ex) — none will be returned");
 	}
 	lift->streams.push_back(s);
 	*out_id = s.id;
@@ -1183,6 +1217,10 @@ leia_lift_neurd_stream_destroy(struct leia_lift_neurd *lift, uint64_t id)
 #ifdef DXR_LEIA_NEURD_HAS_VK
 			if (lift->streams.empty()) {
 				vk_release_all_locked(); // the runtime frees its images with its streams
+			} else {
+				// Its imports pin allocations the runtime freed with the stream: back to the
+				// cap of the streams left (least recently used out first).
+				vk_trim_locked(lift->streams.size() * kVkImportsPerStream);
 			}
 #endif
 			return;
@@ -1416,8 +1454,10 @@ namespace {
 
 /*!
  * The one convert: host BGR8 (@p in -> @p out) or, with @p vin, GPU RGBA8
- * (@p vin -> @p vviews through NeurD_convert_stream_vk_ex). Parameters, props
- * and camera are built once for both.
+ * (@p vin -> @p vviews through NeurD_convert_stream_vk_ex; with @p vdepth, the
+ * float depth of the same inference resampled into that R32F target, and
+ * *@p depth_written says whether it was). Parameters, props and camera are built
+ * once for both.
  */
 bool
 convert_impl(struct leia_lift_neurd *lift,
@@ -1425,12 +1465,23 @@ convert_impl(struct leia_lift_neurd *lift,
              const struct leia_conv_bgr8_image *in,
              const struct leia_conv_vk_image *vin,
              const struct leia_conv_vk_image *vviews,
+             const struct leia_conv_vk_image *vdepth,
+             bool *depth_written,
              const struct leia_lift_neurd_params *params,
              const float *viewpoints_m,
              uint32_t viewpoint_floats,
              struct leia_conv_bgr8_image *out)
 {
 	const bool vk = vin != nullptr;
+	if (depth_written != nullptr) {
+		*depth_written = false;
+	}
+	// A depth target's rows must fit its allocation too; one that does not is ignored.
+	if (vdepth != nullptr && (vdepth->fd < 0 || vdepth->width == 0 || vdepth->height == 0 ||
+	                          (uint64_t)vdepth->stride < (uint64_t)vdepth->width * 4u ||
+	                          (uint64_t)vdepth->stride * vdepth->height > vdepth->allocation_size)) {
+		vdepth = nullptr;
+	}
 	if (vk) {
 		// 64-bit: no width can wrap the comparisons. Rows must fit the allocation.
 		if (lift == nullptr || params == nullptr || vviews == nullptr || vin->fd < 0 || vviews->fd < 0 ||
@@ -1618,6 +1669,8 @@ convert_impl(struct leia_lift_neurd *lift,
 #ifdef DXR_LEIA_NEURD_HAS_CPU_EX
 	struct NeurD_depth_info ex_info = {};
 	const float *ex_depth = nullptr;
+	bool ex_depth_ok = false;      //!< ex_info describes this convert's depth
+	bool vk_depth_written = false; //!< ...and NeurD resampled it into vdepth
 	struct NeurD_screen_desc oa_screen = {};
 	if (use_ex) {
 		static const float kDefaultPair[6] = {-0.5f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f};
@@ -1625,7 +1678,13 @@ convert_impl(struct leia_lift_neurd *lift,
 		struct NeurD_convert_params cp = {};
 		cp.struct_size = (uint32_t)sizeof(cp);
 		cp.output_pix_fmt = vk ? NEURD_PIXEL_FORMAT_RGBA8 : NEURD_PIXEL_FORMAT_BGR8;
-		cp.want_depth = (s->retain && !vk) ? NEURD_TRUE : NEURD_FALSE; // no depth on the GPU path yet
+		// The GPU lane returns depth from NeurD 0.5.2 (into the runtime's R32F target,
+		// or only its description without one: the metric scale and the AUTO anchor).
+		// Per lane: the GPU lane from NeurD 0.5.2 (into the runtime's R32F target, or only its
+		// description without one: the metric scale and the AUTO anchor), unless a depth request
+		// ever cost this stream a frame; the CPU lane where its backend reads depth back.
+		cp.want_depth = (s->retain && (vk ? (g.vk_depth && !s->vk_depth_off) : g.float_depth)) ? NEURD_TRUE
+		                                                                                      : NEURD_FALSE;
 		if (use_oa) {
 			oa_screen.struct_size = (uint32_t)sizeof(oa_screen);
 			oa_screen.screen_width_m = sc.screen_width_m;
@@ -1664,9 +1723,42 @@ convert_impl(struct leia_lift_neurd *lift,
 			struct NeurD_vk_targets tg = {};
 			tg.struct_size = (uint32_t)sizeof(tg);
 			tg.views = nv;
+#ifdef DXR_LEIA_NEURD_HAS_VK_DEPTH
+			if (cp.want_depth && vdepth != nullptr) {
+				tg.depth = vk_import_locked(vdepth, NEURD_VK_USAGE_DEPTH, live); // NULL: logged, no texels
+			}
+#endif
 			st = NeurD_convert_stream_vk_ex(nd, s->ns, ni, &tg, &cp, &co);
+			if (st != NEURD_SUCCESS && cp.want_depth) {
+				if (st == NEURD_UNAVAILABLE_OUTDATED_RUNTIME && co.views.width > 0) {
+					// Views written, no depth path here (boosting / 360 input, or none): the
+					// frame without depth. Without views it is the camera that failed: below.
+					LIFT_WARN_ONCE("Leia conversion: NeurD returned no float depth on the GPU lane");
+					st = NEURD_SUCCESS;
+					cp.want_depth = NEURD_FALSE;
+				} else if (st != NEURD_UNAVAILABLE_OUTDATED_RUNTIME) {
+					// The depth request cost the frame (a NeurD before media_sdk#684 kept views
+					// only on success): convert it again without depth, and stop asking on this
+					// stream rather than freeze the video on a repeating failure.
+					LIFT_WARN_ONCE("Leia conversion: NeurD_convert_stream_vk_ex with float depth -> %s: "
+					               "converting without depth on this stream from now on",
+					               status_str(st));
+					s->vk_depth_off = true;
+					cp.want_depth = NEURD_FALSE;
+					tg.depth = nullptr;
+					co = {};
+					co.struct_size = (uint32_t)sizeof(co);
+					co.depth_info = &ex_info;
+					st = NeurD_convert_stream_vk_ex(nd, s->ns, ni, &tg, &cp, &co);
+				}
+			}
 			if (st == NEURD_SUCCESS) {
 				converted = true;
+				// A frame whose depth failed keeps its views with outputs->depth empty.
+				ex_depth_ok = cp.want_depth != NEURD_FALSE && co.depth.width > 0;
+#ifdef DXR_LEIA_NEURD_HAS_VK_DEPTH
+				vk_depth_written = ex_depth_ok && tg.depth != nullptr;
+#endif
 			} else {
 				if (use_oa && st == NEURD_UNAVAILABLE_OUTDATED_RUNTIME) {
 					g.offaxis_ok = false;
@@ -1689,6 +1781,7 @@ convert_impl(struct leia_lift_neurd *lift,
 			converted = true;
 			res = co.views;
 			ex_depth = static_cast<const float *>(co.depth.data);
+			ex_depth_ok = ex_depth != nullptr;
 		} else if (use_oa) {
 			if (st == NEURD_UNAVAILABLE_OUTDATED_RUNTIME) {
 				g.offaxis_ok = false; // no GL view renderer: never again in this process
@@ -1718,24 +1811,20 @@ convert_impl(struct leia_lift_neurd *lift,
 	}
 	log_camera(s, dp, use_oa, runtime_vp, converted && !use_oa, sc,
 	           vk ? "convert_stream_vk_ex" : "convert_stream_cpu_ex");
-	if (vk) {
-		// No depth on this path: NeurD's convergence, read back after the convert, anchors the
-		// next frame's off-axis AUTO screen plane, so the plane follows NeurD's auto-convergence.
-		if (converted && use_oa) {
-			plane_record(s, auto_conv, sc, anchor_from_nd_convergence(s, auto_conv, nd_conv));
-		}
-		g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
-		return true;
-	}
 
 #ifdef DXR_LEIA_NEURD_HAS_CPU_EX
 	// ---- Depth of the same inference (the Windows module's capture_depth_locked):
 	// the metric scale, NeurD's own auto-convergence (the off-axis AUTO anchor),
-	// and the aux depth when the runtime asked for it.
-	if (converted && s->retain && ex_depth != nullptr) {
+	// and the aux depth when the runtime asked for it. On the GPU lane the texels
+	// are already in the runtime's target (resampled by NeurD); depth_out then
+	// describes them, with no host resource.
+	if (converted && s->retain && ex_depth_ok) {
 		s->metric_scale = (ex_info.units == NEURD_DEPTH_UNITS_METRIC_METERS) ? ex_info.inverse_depth_scale : 0.0f;
 		s->auto_zero_h = auto_conv ? leia_lift_nd_legacy_zero_h(ex_info.convergence) : 0.0f;
-		if (s->aux_depth && ex_info.width > 0 && ex_info.height > 0) {
+		if (use_oa) {
+			plane_record(s, auto_conv, sc, ex_info.convergence);
+		}
+		if (s->aux_depth && ex_info.width > 0 && ex_info.height > 0 && (!vk || vk_depth_written)) {
 			struct leia_lift_nd_depth_info di = {};
 			di.units = (ex_info.units == NEURD_DEPTH_UNITS_METRIC_METERS) ? LEIA_LIFT_DEPTH_UNITS_METRIC
 			                                                              : LEIA_LIFT_DEPTH_UNITS_RELATIVE;
@@ -1755,7 +1844,7 @@ convert_impl(struct leia_lift_neurd *lift,
 			leia_lift_depth_meta_from_info(&di, zero_h, &m);
 			struct leia_lift_neurd_depth &o = s->depth_out;
 			o = {};
-			o.resource = const_cast<float *>(ex_depth); // host float32, row stride width * 4
+			o.resource = const_cast<float *>(ex_depth); // host float32, row stride width * 4; NULL on the GPU lane
 			o.format = 0;
 			o.width = (uint32_t)ex_info.width;
 			o.height = (uint32_t)ex_info.height;
@@ -1779,14 +1868,21 @@ convert_impl(struct leia_lift_neurd *lift,
 				o.relief_valid = 1;
 			}
 			s->depth_valid = true;
+			if (depth_written != nullptr) {
+				*depth_written = vk_depth_written;
+			}
 		}
 	} else if (converted && use_oa) {
-		// No depth with this convert: the anchor comes from NeurD's convergence, as on the GPU lane.
-		(void)anchor_from_nd_convergence(s, auto_conv, nd_conv);
+		// No depth with this convert (either lane: a NeurD without depth on it, or none asked
+		// for): the anchor comes from NeurD's convergence, read back after the convert.
+		plane_record(s, auto_conv, sc, anchor_from_nd_convergence(s, auto_conv, nd_conv));
 	}
 #endif
 
 	g.latency_ns = g.latency_ns == 0 ? dt : (g.latency_ns * 7 + dt) / 8;
+	if (vk) {
+		return true;
+	}
 	out->data = static_cast<const uint8_t *>(res.data);
 	out->width = (uint32_t)res.width;
 	out->height = (uint32_t)res.height;
@@ -1805,7 +1901,8 @@ leia_lift_neurd_convert_cpu(struct leia_lift_neurd *lift,
                             uint32_t viewpoint_floats,
                             struct leia_conv_bgr8_image *out)
 {
-	return convert_impl(lift, id, in, nullptr, nullptr, params, viewpoints_m, viewpoint_floats, out);
+	return convert_impl(lift, id, in, nullptr, nullptr, nullptr, nullptr, params, viewpoints_m, viewpoint_floats,
+	                    out);
 }
 
 extern "C" bool
@@ -1815,13 +1912,16 @@ leia_lift_neurd_convert_vk(struct leia_lift_neurd *lift,
                            const struct leia_lift_neurd_params *params,
                            const float *viewpoints_m,
                            uint32_t viewpoint_floats,
-                           const struct leia_conv_vk_image *views)
+                           const struct leia_conv_vk_image *views,
+                           const struct leia_conv_vk_image *depth,
+                           bool *depth_written)
 {
 #ifdef DXR_LEIA_NEURD_HAS_VK
 	if (in == nullptr || views == nullptr) {
 		return false;
 	}
-	return convert_impl(lift, id, nullptr, in, views, params, viewpoints_m, viewpoint_floats, nullptr);
+	return convert_impl(lift, id, nullptr, in, views, depth, depth_written, params, viewpoints_m, viewpoint_floats,
+	                    nullptr);
 #else
 	(void)lift;
 	(void)id;
@@ -1830,6 +1930,10 @@ leia_lift_neurd_convert_vk(struct leia_lift_neurd *lift,
 	(void)viewpoints_m;
 	(void)viewpoint_floats;
 	(void)views;
+	(void)depth;
+	if (depth_written != nullptr) {
+		*depth_written = false;
+	}
 	return false;
 #endif
 }
