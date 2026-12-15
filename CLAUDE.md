@@ -70,8 +70,9 @@ this repo's work.
 - `DXR_CONV_MIN_RUNTIME_VERSION` (2.41.0): first runtime with the conversion ABI; the `.deb`'s
   `Depends` and the installer's notice.
 - `LEIA_NEURD_MIN_SIGNED_VERSION_LINUX` in `src/leia_neurd_sig.h`: the first NeurD release whose
-  Linux packages carry the SHA-512 signature manifest (media_sdk #666). **Unset (0) until that
-  release exists**: unsigned NeurD is then audited, not refused. Set it when the release ships.
+  Linux packages carry the SHA-512 signature manifest (media_sdk #666): **0.5.2** (first build
+  v0.5.2-rc2-QA, checked against all three Linux packages). Unsigned NeurD at or above it is
+  refused; 0.5.1 and older is audited (one WARN, then loaded).
 - `LEIA_SR_SPLIT_VERSION` in `scripts/package_deb.sh`: the first `displayxr-leia-sr` release
   without the provider. A guess until that release exists.
 

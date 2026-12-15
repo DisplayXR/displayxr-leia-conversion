@@ -15,9 +15,11 @@
  *
  *  - Linux (leia_sig_check_posix): a signed manifest next to the library.
  *    `SIGNATURES` lists one `<sha512-hex>  <file name>` line per signed file
- *    (as sha512sum writes it); `SIGNATURES.sig` is exactly 64 bytes, a pure
- *    Ed25519 (RFC 8032) signature over the manifest by one of the keys in
- *    kLeiaNeurdPublicKeys. The library's SHA-512 is hashed from an open file
+ *    (as sha512sum writes it); `SIGNATURES.sig` holds 1 to 8 pure Ed25519
+ *    (RFC 8032) signatures over the manifest, 64 bytes each, one per signing
+ *    key (two while Leia rotates its key, LeiaInc/media_sdk#667). Any one of
+ *    them by a key in kLeiaNeurdPublicKeys is accepted; the others may be by a
+ *    key this build does not know. The library's SHA-512 is hashed from an open file
  *    descriptor. For the verdict to mean anything the directory must be one
  *    only root can write: the library, and every directory from it up to `/`,
  *    must be owned by root and not group- or world-writable. Otherwise a
@@ -37,8 +39,8 @@
  *  - Linux: enforce when the candidate carries a manifest (either file), or
  *    when its version is at or above LEIA_NEURD_MIN_SIGNED_VERSION_LINUX, or
  *    when that constant is set and the candidate's version cannot be trusted.
- *    Audit an unsigned candidate older than that. While the constant is unset
- *    (0) no released NeurD is known to be signed, so unsigned is audited.
+ *    Audit an unsigned candidate older than that (or every unsigned one if
+ *    the constant were 0).
  *    The version is the install's VERSION.txt, trusted only when it and the
  *    library's directory pass the root-owned check: deleting SIGNATURES from a
  *    new install, or editing VERSION.txt in a user directory, cannot turn
@@ -63,16 +65,16 @@ extern "C" {
 
 /*!
  * The first NeurD release whose Linux packages carry the SHA-512 signature
- * manifest (LeiaInc/media_sdk#666). From this version on an
- * unsigned candidate is refused in auto mode.
- *
- * TODO(neurd-signed-release): unknown today. Set it to the first NeurD release
- * that includes #666 once that release exists. While it is 0, an unsigned
- * library is audited (one WARN, then loaded), because every NeurD runtime
- * published so far is unsigned on Linux and refusing them would break every
- * current Linux user. A library that carries a manifest is enforced either way.
+ * manifest (LeiaInc/media_sdk#666): 0.5.2. Its first build, v0.5.2-rc2-QA,
+ * ships SIGNATURES + SIGNATURES.sig + VERSION.txt in all three Linux packages
+ * (internal, licensed, leia), and each verifies against kLeiaNeurdPublicKeys.
+ * From this version on an unsigned candidate is refused in auto mode. Older
+ * releases (0.5.1 and before) carry a root-owned VERSION.txt and no manifest,
+ * so they are still audited: one WARN, then loaded. The unsigned
+ * v0.5.2-rc1-QA pre-release also reads 0.5.2 and is refused; it is replaced
+ * by rc2. 0 would mean "no signed release known" (audit every unsigned one).
  */
-#define LEIA_NEURD_MIN_SIGNED_VERSION_LINUX 0u
+#define LEIA_NEURD_MIN_SIGNED_VERSION_LINUX LEIA_SIG_VERSION(0, 5, 2)
 
 //! Files next to the library on Linux.
 #define LEIA_SIG_MANIFEST "SIGNATURES"
@@ -80,6 +82,8 @@ extern "C" {
 //! A manifest lists a few files: a larger one is not Leia's.
 #define LEIA_SIG_MAX_MANIFEST (64u * 1024u)
 #define LEIA_SIG_ED25519_SIG_SIZE 64u
+//! SIGNATURES.sig holds at most this many signatures (NeurD's own MAX_SIGNATURES).
+#define LEIA_SIG_MAX_SIGNATURES 8u
 
 enum leia_sig_mode
 {

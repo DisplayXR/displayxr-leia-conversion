@@ -114,7 +114,8 @@ contains_ci(const char *hay, const char *needle)
 uint32_t
 leia_conv_licence_class(const char *licence_line, const char *product_name)
 {
-	const char *text = (licence_line != NULL && licence_line[0] != '\0') ? licence_line : product_name;
+	const bool from_licence = licence_line != NULL && licence_line[0] != '\0';
+	const char *text = from_licence ? licence_line : product_name;
 	if (text == NULL || text[0] == '\0') {
 		return LEIA_CONV_LICENCE_UNKNOWN;
 	}
@@ -123,7 +124,12 @@ leia_conv_licence_class(const char *licence_line, const char *product_name)
 	                                           "personal use"};
 	for (size_t i = 0; i < sizeof(k_restricted) / sizeof(k_restricted[0]); i++) {
 		if (contains_ci(text, k_restricted[i])) {
-			return LEIA_CONV_LICENCE_RESEARCH_ONLY;
+			// Only the licence line, which NeurD prints once it has checked its
+			// licence, can say research. One file serves every edition (the
+			// edition is decided at activation), so a restrictive word in its
+			// product name settles nothing yet: UNKNOWN, which the runtime gates
+			// exactly as it gates RESEARCH_ONLY.
+			return from_licence ? LEIA_CONV_LICENCE_RESEARCH_ONLY : LEIA_CONV_LICENCE_UNKNOWN;
 		}
 	}
 	if (contains_ci(text, "commercial")) {

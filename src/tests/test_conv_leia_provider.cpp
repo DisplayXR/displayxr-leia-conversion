@@ -438,7 +438,7 @@ scenario(const std::string &name)
 		// The gate holds before any load, from the file's version resource...
 		CHECK(provider_status(iface) == 5u); // INCOMPATIBLE
 		all_caps(iface, inst, XRT_CONV_STATE_FAILED, XRT_CONV_FAIL_VERSION, 1u);
-		CHECK(licence_of(iface, inst) == XRT_CONV_LICENCE_RESEARCH_ONLY); // the module's own product name
+		CHECK(licence_of(iface, inst) == XRT_CONV_LICENCE_UNKNOWN); // its product name says internal: not a licence yet
 		// ...and after a warm, which refuses it WITHOUT mapping it.
 		CHECK(iface->warm(inst, 1, never, nullptr) != XRT_SUCCESS);
 		all_caps(iface, inst, XRT_CONV_STATE_FAILED, XRT_CONV_FAIL_VERSION, 1u);
