@@ -29,7 +29,12 @@ ld_finite(float v)
 float
 leia_lift_nd_legacy_zero_h(float nd_convergence)
 {
-	return 0.5f - 5.0f * nd_convergence;
+	if (!ld_finite(nd_convergence)) {
+		return 0.0f; // unknown
+	}
+	// NeurD's auto-convergence ranges over [-0.2, 0.2]: past +-0.1 the raw h leaves (0, 1],
+	// which callers read as "unknown" (mid-depth). Clamp so the plane stays at the end it reached.
+	return ld_clamp(0.5f - 5.0f * nd_convergence, 1e-3f, 1.0f);
 }
 
 float

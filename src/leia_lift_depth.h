@@ -93,7 +93,9 @@ struct leia_lift_depth_meta
 /*!
  * h at zero disparity of NeurD's LEGACY (dimensionless) renderer for
  * NEURD_PROP_CONVERGENCE @p nd_convergence: 0.5 - 5 * c (StretchCS: the ray
- * crosses its source column at normalised depth 5c + 0.5).
+ * crosses its source column at normalised depth 5c + 0.5), clamped to
+ * [1e-3, 1] so it always reads as known (NeurD's range [-0.2, 0.2] reaches past
+ * both ends). A non-finite @p nd_convergence gives 0: unknown.
  */
 float
 leia_lift_nd_legacy_zero_h(float nd_convergence);

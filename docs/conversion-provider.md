@@ -202,7 +202,7 @@ displayxr-cli conv unset leia-conversion Backend
 | `SignatureCheck` | `auto` (default) \| `enforce` \| `audit`: the module's signature check before it is loaded ([above](#signature-check-before-load)); `audit` is for development only |
 | `MinVersion`, `Backend`, `VideoModel`, `InteractiveMin` (Windows only), `Scale` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (process-wide; the first warm in a host decides) |
 | `ViewGain`, `YGain`, `ZGain`, `ConvGain`, `DepthGain`, `Dilate`, `OffAxis`, `ReliefDepthM`, `MetricReliefMaxM` | as in [neurd-module.md § Knobs](neurd-module.md#knobs) (snapshotted per stream) |
-| `TimingLog` (Linux only) | seconds between per-stage timing lines of each stream (pack, NeurD, write, time outside the provider); `0` (default) = off |
+| `TimingLog` (Linux only) | seconds between per-stage timing lines of each stream (pack, NeurD, write, time outside the provider); on the off-axis GPU lane also a line per stream with where the screen plane sat (mm behind the nearest relief plane: mean, min, max) and the convergence NeurD reported, which moves the plane under AUTO; `0` (default) = off |
 | `LogFile` (Linux only) | absolute path; the provider's log lines, `TimingLog`'s included, are also appended there. On Linux the host's log sink never reaches a provider, so its lines otherwise go only to the host's stderr. Read once, when the host loads the provider |
 
 Types, defaults and the accepted words are in the table `g_settings` in `src/leia_conv_plugin.cpp`
@@ -271,7 +271,7 @@ compiled there.
 | Transport | NT handle / CPU, keyed mutex / fence | host memory only (`XRT_CONV_MEM_CPU`, `SYNC_NONE`); the runtime copies GPU images to host memory for this lane |
 | Capabilities | DEPTH_MONO (1), DEPTH_VIDEO (2), VIEWS_MONO (3) | VIEWS_MONO (3) only; with `cpu_ex` on OpenVINO it also returns the R32F depth of the same inference (aux depth) |
 | Viewpoints | explicit (interactive / off-axis) | `cpu_ex`: identical to Windows — the metric off-axis camera from the runtime's rect-relative eyes (`leia_lift_oa_build`, the same helper), else the dimensionless pattern (`leia_lift_vp_map`). Older NeurD: the pair's horizontal separation only, as NeurD's gain (no look-around) |
-| Convergence | runtime's DECODED value, or NeurD's own AUTO | `cpu_ex`: as Windows — `AUTO_CONVERGENCE` declared; the off-axis screen plane comes from the runtime's value, else NeurD's auto-convergence of the previous inference (when its depth is retained), else mid-depth. Older NeurD: not applied (its CPU renderer ignores `CONVERGENCE`), `AUTO_CONVERGENCE` never declared |
+| Convergence | runtime's DECODED value, or NeurD's own AUTO | `cpu_ex`: as Windows — `AUTO_CONVERGENCE` declared; the off-axis screen plane comes from the runtime's value, else NeurD's auto-convergence of the previous inference: from its depth when that is retained, otherwise read back after the convert with `NeurD_get_stream_prop_1f(CONVERGENCE)` (the global prop without per-stream props), as Windows does without depth; the GPU lane (`_vk_ex`) never has depth, so it always reads it back. Mid-depth until NeurD has reported one. Older NeurD: not applied (its CPU renderer ignores `CONVERGENCE`), `AUTO_CONVERGENCE` never declared |
 | Registration | `HKLM\…\ConversionProviders\leia-conversion`, ProbeOrder 50 | `050-leia-conversion-conversion-provider.json` in a discovery root (the build writes a dev one under `build/src/_conv_manifest/`) |
 
 **Finding NeurD (no load).** In order: the `NeurDPath` setting (the `.so` or its
