@@ -2,22 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  NeurD module of the conversion provider's POSIX arm (desktop Linux):
- *         discovery, load, licence / init, streams and the CPU convert over
- *         libNeurD.so. Implements the leia_lift_neurd.h lifecycle the provider
- *         uses (the Windows arm's leia_lift_neurd.cpp is D3D11
- *         throughout and is not compiled here) plus leia_conv_neurd_cpu.h.
+ * @brief  NeurD module of the conversion provider's POSIX arm (desktop Linux,
+ *         macOS): discovery, load, licence / init, streams and the CPU convert
+ *         over libNeurD.so (libNeurD.dylib on macOS). Implements the
+ *         leia_lift_neurd.h lifecycle the provider uses (the Windows arm's
+ *         leia_lift_neurd.cpp is D3D11 throughout and is not compiled here)
+ *         plus leia_conv_neurd_cpu.h.
  *
  *  - Dynamic load only. libNeurD.so is found without loading it (presence is a
  *    stat + VERSION.txt read), in this order:
  *      1. the provider's NeurDPath setting (the .so, or the directory holding it;
  *         an explicit pin: nothing else is looked at);
- *      2. the NeurD runtime package's install directory /opt/immersity/neurd-runtime
- *         (the neurd-runtime .deb; NeurD's own loader falls back to it too);
+ *      2. the NeurD runtime package's install directory: /opt/immersity/neurd-runtime
+ *         (the neurd-runtime .deb), /Library/Application Support/Immersity/NeurD-Runtime
+ *         on macOS (the .pkg); NeurD's own loader falls back to it too;
  *      3. NEURD_PATH (file or directory; the variable NeurD's loader reads);
- *      4. each directory of LD_LIBRARY_PATH (NeurD's loader's default search);
- *      5. the per-user root ${XDG_DATA_HOME:-~/.local/share}/LeiaInc/NeurD-Runtime
- *         (an unpacked runtime, for development and boxes without the package).
+ *      4. each directory of LD_LIBRARY_PATH (DYLD_LIBRARY_PATH on macOS, where a
+ *         hardened host strips it; NeurD's loader's default search);
+ *      5. the per-user root: ${XDG_DATA_HOME:-~/.local/share}/LeiaInc/NeurD-Runtime,
+ *         ~/Library/Application Support/Immersity/NeurD-Runtime on macOS (an
+ *         unpacked runtime, for development and boxes without the package).
  *    The install's VERSION.txt (written by NeurD's own install rules next to
  *    the library) is the pre-load version, the VERSIONINFO twin of Windows.
  *
@@ -25,7 +29,9 @@
  *    checked against the signed SIGNATURES manifest next to it and must sit in
  *    a root-only directory; then that same resolved path is dlopen'ed. The
  *    SignatureCheck setting and LEIA_NEURD_MIN_SIGNED_VERSION_LINUX decide
- *    between refusing (enforce) and one WARN then load (audit). Not
+ *    between refusing (enforce) and one WARN then load (audit). macOS has no
+ *    signed NeurD release yet: an unsigned library loads (one WARN) only from a
+ *    root-only location, the .pkg's (leia_sig_decide_macos). Not
  *    dlopen("/proc/self/fd/N"): libNeurD.so finds its bundled neighbours
  *    through RUNPATH $ORIGIN, which would then point at /proc/self/fd. The
  *    root-only directory is what keeps the checked file the loaded one.
@@ -33,14 +39,16 @@
  *  - One NeurD per process (NeurD's rule), loaded and initialised on the
  *    runtime's thread by warm() (manual activation; the provider never runs
  *    an activation thread). Initialised multithreaded: NeurD then runs every
- *    call on its own worker, which owns its EGL / OpenGL context, so the
- *    runtime may call from any thread. Never de-initialised, never dlclose'd
+ *    call on its own worker, which owns its EGL / OpenGL context (its Metal
+ *    queue on macOS), so the runtime may call from any thread. Never de-initialised, never dlclose'd
  *    (NeurD spins threads).
  *
  *  - The CPU convert: packed BGR8 in, BGR8 side-by-side views out, owned by
  *    NeurD until the next convert. NeurD's Linux backends (OpenVINO; CUDA when
  *    built with TensorRT) run inference there; OpenVINO picks GPU / NPU / CPU
  *    itself (NEURD_OV_DEVICE in the hosting process's environment overrides).
+ *    On macOS NeurD runs CoreML (Neural Engine / GPU; OpenVINO as its
+ *    fallback) and renders the views with Metal.
  *    With NeurD_convert_stream_cpu_ex (NeurD >= 0.5.0) the views follow the
  *    viewer exactly as the Windows module's NeurD_convert_stream_dx_ex does:
  *    the same metric off-axis camera built by the same helper
@@ -65,7 +73,9 @@
 
 #include <dlfcn.h>
 #include <limits.h>
-#include <link.h>
+#ifdef __linux__
+#include <link.h> // dladdr1 / ElfW: the table-size fallback for libraries without NeurD_get_table_size
+#endif
 #include <stddef.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -108,10 +118,11 @@ namespace {
  * So the provider learns the table's real size and checks the entry's offset
  * against it before reading the entry:
  *   1. NeurD_get_table_size(), when the library exports it (the explicit query);
- *   2. else the size of the dynamic symbol the table pointer points at, through
- *      dladdr1(RTLD_DL_SYMENT): libNeurD.so builds without the export version
- *      script (before media_sdk's Linux installer, every 0.4.x) export the
- *      table object `g_NeurD` with its ELF st_size;
+ *   2. else (Linux) the size of the dynamic symbol the table pointer points at,
+ *      through dladdr1(RTLD_DL_SYMENT): libNeurD.so builds without the export
+ *      version script (before media_sdk's Linux installer, every 0.4.x) export
+ *      the table object `g_NeurD` with its ELF st_size. macOS has no such
+ *      query, and needs none: every macOS NeurD exports NeurD_get_table_size;
  *   3. else unknown: an entry is then trusted only when the library's version
  *      is STRICTLY newer than the entry's (a later version always carries it);
  *      an entry introduced at exactly the library's version is treated as
@@ -138,6 +149,7 @@ neurd_table_size(void *lib, struct NeurD const *nd, const char **src)
 			return n;
 		}
 	}
+#ifdef __linux__
 	Dl_info info = {};
 	void *extra = nullptr;
 	if (dladdr1(nd, &info, &extra, RTLD_DL_SYMENT) == 0) {
@@ -150,6 +162,9 @@ neurd_table_size(void *lib, struct NeurD const *nd, const char **src)
 		*src = "exported table object size";
 		return (size_t)sym->st_size;
 	}
+#else
+	(void)nd;
+#endif
 	*src = "unknown";
 	return 0;
 }
@@ -185,10 +200,22 @@ constexpr uint64_t kDefaultMinNeurDVersion = NEURD_MAKE_VERSION(0, 4, 6);
 //! First NeurD with per-stream properties (NeurD_set_stream_prop_*).
 constexpr uint64_t kStreamPropsVersion = NEURD_MAKE_VERSION(0, 4, 9);
 constexpr uint64_t kActivationRetryMs = 15000;
+#ifdef __APPLE__
+constexpr const char *kLibName = "libNeurD.dylib";
+//! Where the NeurD runtime .pkg installs (media_sdk sdk/CMakeLists.txt NEURD_MACOS_INSTALL_DIR).
+constexpr const char *kMachineRoot = "/Library/Application Support/Immersity/NeurD-Runtime";
+//! Per user, under ~/Library/Application Support: the machine root's twin.
+constexpr const char *kUserSubdir = "Immersity/NeurD-Runtime";
+constexpr const char *kUserRootDesc = "~/Library/Application Support";
+constexpr const char *kLibPathVar = "DYLD_LIBRARY_PATH";
+#else
 constexpr const char *kLibName = "libNeurD.so";
 //! Where the neurd-runtime .deb installs (media_sdk package.sh / NEURD_LINUX_INSTALL_DIR).
 constexpr const char *kMachineRoot = "/opt/immersity/neurd-runtime";
 constexpr const char *kUserSubdir = "LeiaInc/NeurD-Runtime";
+constexpr const char *kUserRootDesc = "~/.local/share";
+constexpr const char *kLibPathVar = "LD_LIBRARY_PATH";
+#endif
 
 #define LIFT_WARN_ONCE(...)                                                                                    \
 	do {                                                                                                   \
@@ -240,13 +267,17 @@ status_str(enum NeurD_status s)
 	}
 }
 
+//! NEURD_BACKEND_COREML (NeurD >= 0.5.2, macOS): by value, so headers older than it still build.
+constexpr int kBackendCoreML = 3;
+
 const char *
 backend_str(enum NeurD_backend b)
 {
-	switch (b) {
+	switch ((int)b) {
 	case NEURD_BACKEND_CUDA: return "cuda";
 	case NEURD_BACKEND_DIRECTML: return "directml";
 	case NEURD_BACKEND_OPENVINO: return "openvino";
+	case kBackendCoreML: return "coreml";
 	default: return "unknown";
 	}
 }
@@ -339,8 +370,10 @@ read_knobs()
 			k.backend = NEURD_BACKEND_OPENVINO;
 		} else if (strcasecmp(v, "cuda") == 0) {
 			k.backend = NEURD_BACKEND_CUDA;
+		} else if (strcasecmp(v, "coreml") == 0) {
+			k.backend = kBackendCoreML;
 		} else {
-			U_LOG_W("Leia conversion: Backend='%s' not recognised (auto | openvino | cuda) — auto", v);
+			U_LOG_W("Leia conversion: Backend='%s' not recognised (auto | openvino | cuda | coreml) — auto", v);
 		}
 	}
 	if (setting_lookup("Scale", v, sizeof(v))) {
@@ -466,7 +499,7 @@ neurd_resolve(const char **where)
 			return f;
 		}
 	}
-	if (const char *ld = std::getenv("LD_LIBRARY_PATH"); ld != nullptr && ld[0] != '\0') {
+	if (const char *ld = std::getenv(kLibPathVar); ld != nullptr && ld[0] != '\0') {
 		std::string all(ld);
 		size_t at = 0;
 		while (at <= all.size()) {
@@ -474,7 +507,7 @@ neurd_resolve(const char **where)
 			const std::string dir = all.substr(at, colon == std::string::npos ? std::string::npos : colon - at);
 			const std::string f = dir.empty() ? std::string() : lib_at(dir);
 			if (!f.empty()) {
-				*where = "LD_LIBRARY_PATH";
+				*where = kLibPathVar;
 				return f;
 			}
 			if (colon == std::string::npos) {
@@ -485,12 +518,18 @@ neurd_resolve(const char **where)
 	}
 	{
 		std::string root;
+#ifdef __APPLE__
+		if (const char *home = std::getenv("HOME"); home != nullptr && home[0] == '/') {
+			root = std::string(home) + "/Library/Application Support";
+		}
+#else
 		const char *xdg = std::getenv("XDG_DATA_HOME");
 		if (xdg != nullptr && xdg[0] == '/') {
 			root = xdg;
 		} else if (const char *home = std::getenv("HOME"); home != nullptr && home[0] == '/') {
 			root = std::string(home) + "/.local/share";
 		}
+#endif
 		if (!root.empty()) {
 			const std::string f = lib_at(root + "/" + kUserSubdir);
 			if (!f.empty()) {
@@ -559,9 +598,14 @@ neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::stri
 		    realpath(vfile.c_str(), vreal) != nullptr && leia_sig_location_ok(vreal, 0u, nullptr, nullptr, 0);
 	}
 	const char *why = "";
+#ifdef __APPLE__
+	(void)version_trusted;
+	const enum leia_sig_policy policy = leia_sig_decide_macos(mode, rep.has_manifest, rep.location_ok, &why);
+#else
 	const enum leia_sig_policy policy =
 	    leia_sig_decide(mode, false, rep.has_manifest, version_trusted, LEIA_SIG_VERSION(ma, mi, pa),
 	                    (uint64_t)LEIA_NEURD_MIN_SIGNED_VERSION_LINUX, &why);
+#endif
 	const bool admit = leia_sig_admit(policy, status);
 
 	static std::mutex warned_mtx;
@@ -577,16 +621,16 @@ neurd_signature_gate(const std::string &path, enum leia_sig_mode mode, std::stri
 	if (first) {
 		const char *loc = rep.location_ok ? "" : rep.location_why;
 		if (!admit) {
-			U_LOG_W("Leia conversion: REFUSED libNeurD.so at %s: %s%s%s (policy: enforce, because %s). "
-			        "Install the Leia conversion runtime from its signed package; for development only, "
+			U_LOG_W("Leia conversion: REFUSED %s at %s: %s%s%s (policy: enforce, because %s). "
+			        "Install the Leia conversion runtime from its package; for development only, "
 			        "SignatureCheck=audit loads it anyway",
-			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+			        kLibName, resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
 		} else if (status != LEIA_SIG_OK) {
-			U_LOG_W("Leia conversion: libNeurD.so at %s is NOT verified: %s%s%s; loading it anyway (policy: "
+			U_LOG_W("Leia conversion: %s at %s is NOT verified: %s%s%s; loading it anyway (policy: "
 			        "audit, because %s)",
-			        resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
+			        kLibName, resolved.c_str(), leia_sig_status_str(status), loc[0] != '\0' ? ": " : "", loc, why);
 		} else {
-			U_LOG_W("Leia conversion: libNeurD.so at %s verified (signed by Leia, root-owned directory)",
+			U_LOG_W("Leia conversion: %s at %s verified (signed by Leia, root-owned directory)", kLibName,
 			        resolved.c_str());
 		}
 	}
@@ -936,9 +980,8 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 		const std::string path = neurd_resolve(&where);
 		if (path.empty()) {
 			set_failed(LEIA_LIFT_MODULE_ABSENT, true, "The Leia conversion runtime is not installed.");
-			U_LOG_W("Leia conversion: libNeurD.so not found (NeurDPath / %s / NEURD_PATH / LD_LIBRARY_PATH / "
-			        "~/.local/share/%s)",
-			        kMachineRoot, kUserSubdir);
+			U_LOG_W("Leia conversion: %s not found (NeurDPath / %s / NEURD_PATH / %s / %s/%s)", kLibName,
+			        kMachineRoot, kLibPathVar, kUserRootDesc, kUserSubdir);
 			return g.module_status;
 		}
 		uint32_t fma = 0, fmi = 0, fpa = 0;
@@ -963,7 +1006,7 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 		if (lib == nullptr) {
 			const char *e = dlerror();
 			set_failed(LEIA_LIFT_MODULE_LOAD_FAILED, true, "The Leia conversion runtime was found but failed to load");
-			U_LOG_W("Leia conversion: libNeurD.so at %s (%s) failed to load: %s", path.c_str(), where,
+			U_LOG_W("Leia conversion: %s at %s (%s) failed to load: %s", kLibName, path.c_str(), where,
 			        e != nullptr ? e : "?");
 			return g.module_status;
 		}
@@ -1100,11 +1143,12 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 		        vc.input_pix_fmts, vc.views_pix_fmts);
 	}
 #endif
-	// Float depth on the CPU lane (cpu_ex): OpenVINO reads its raw output back; CUDA reads its
-	// converter's back from NeurD 0.5.2 (media_sdk#684), the release that also brought depth on
-	// the GPU lane, which therefore marks it. Depth is advertised only where every lane offered
-	// delivers it (views_vk).
-	g.float_depth = g.cpu_ex && (be == NEURD_BACKEND_OPENVINO || (be == NEURD_BACKEND_CUDA && g.vk_depth));
+	// Float depth on the CPU lane (cpu_ex): OpenVINO and CoreML (macOS, NeurD >= 0.5.2) read their
+	// raw output back; CUDA reads its converter's back from NeurD 0.5.2 (media_sdk#684), the release
+	// that also brought depth on the GPU lane, which therefore marks it. Depth is advertised only
+	// where every lane offered delivers it (views_vk).
+	g.float_depth = g.cpu_ex && (be == NEURD_BACKEND_OPENVINO || (int)be == kBackendCoreML ||
+	                             (be == NEURD_BACKEND_CUDA && g.vk_depth));
 	g.module_status = LEIA_LIFT_MODULE_READY;
 	g.network_retry = false;
 	g.recheckable = false;

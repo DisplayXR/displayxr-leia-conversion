@@ -1632,7 +1632,7 @@ const struct xrt_component_setting_desc g_settings[] = {
 #ifdef LEIA_CONV_CPU_TRANSPORT
     {"NeurDPath", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "the Leia conversion runtime's library or its directory; when set it is the only place looked at"},
-    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "auto", "auto | openvino | cuda"},
+    {"Backend", XRT_COMPONENT_SETTING_TYPE_ENUM, "auto", "auto | openvino | cuda | coreml (macOS)"},
     {"Scale", XRT_COMPONENT_SETTING_TYPE_ENUM, "1080p", "none | 720p | 1080p | 1440p (input autoscaling)"},
     {"TimingLog", XRT_COMPONENT_SETTING_TYPE_INT, "0", "0..3600 s between per-stage timing lines of each stream; 0 = off"},
     {"LogFile", XRT_COMPONENT_SETTING_TYPE_STRING, "", "absolute path: also append the provider's log lines to this file"},
