@@ -139,6 +139,30 @@ leia_conv_licence_class(const char *licence_line, const char *product_name)
 }
 
 void
+leia_conv_neurd_view_size(uint32_t in_w, uint32_t in_h, uint32_t scale_h, uint32_t *out_w, uint32_t *out_h)
+{
+	if (out_w == NULL || out_h == NULL) {
+		return;
+	}
+	*out_w = in_w;
+	*out_h = in_h;
+	if (in_w == 0 || in_h == 0) {
+		return;
+	}
+	uint32_t w = in_w, h = in_h;
+	if (scale_h > 0 && in_h > scale_h) {
+		// NeurD: (int)((float)w / h * scale_h) & ~3, scale_h & ~3 (float, as it computes it)
+		const float ratio = (float)in_w / (float)in_h;
+		w = (uint32_t)(int)(ratio * (float)scale_h) & ~3u;
+		h = scale_h & ~3u;
+	}
+	w &= ~1u;
+	h &= ~1u;
+	*out_w = w == 0 ? in_w : w;
+	*out_h = h == 0 ? in_h : h;
+}
+
+void
 leia_conv_views_extent(
     uint32_t in_w, uint32_t in_h, uint32_t views, bool array_layout, uint32_t max_dim, uint32_t *out_w, uint32_t *out_h)
 {

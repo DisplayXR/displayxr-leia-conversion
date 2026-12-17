@@ -183,6 +183,28 @@ test_extents(void)
 	leia_conv_views_extent(0, 1080, 2, false, 16384, &w, &h);
 	CHECK(w == 0 && h == 0);
 
+	// NeurD's view size under input autoscaling (its Config::adjust rule).
+	leia_conv_neurd_view_size(1920, 1280, 1080, &w, &h); // 3:2 crop: what the right view was off by
+	CHECK(w == 1620 && h == 1080);
+	leia_conv_neurd_view_size(1920, 1080, 1080, &w, &h); // 16:9 at the cap: unchanged
+	CHECK(w == 1920 && h == 1080);
+	leia_conv_neurd_view_size(1920, 1440, 1080, &w, &h); // 4:3
+	CHECK(w == 1440 && h == 1080);
+	leia_conv_neurd_view_size(1080, 1920, 1080, &w, &h); // portrait: 607.5 -> 604 (multiple of 4)
+	CHECK(w == 604 && h == 1080);
+	leia_conv_neurd_view_size(1280, 720, 1080, &w, &h); // never upscaled
+	CHECK(w == 1280 && h == 720);
+	leia_conv_neurd_view_size(1921, 1081, 0, &w, &h); // no autoscaling: even only
+	CHECK(w == 1920 && h == 1080);
+	leia_conv_neurd_view_size(1920, 1280, 720, &w, &h); // 720p: 1080 -> multiple of 4
+	CHECK(w == 1080 && h == 720);
+	leia_conv_neurd_view_size(0, 1080, 1080, &w, &h);
+	CHECK(w == 0 && h == 1080);
+	// The views target for the 3:2 crop: two 1620x1080 views in a row.
+	leia_conv_neurd_view_size(1920, 1280, 1080, &w, &h);
+	leia_conv_views_extent(w, h, 2, false, 16384, &w, &h);
+	CHECK(w == 3240 && h == 1080);
+
 	leia_conv_depth_extent(1920, 1080, 1280, &w, &h);
 	CHECK(w == 1280 && h == 720);
 	leia_conv_depth_extent(640, 480, 1280, &w, &h); // never upscaled

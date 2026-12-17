@@ -55,6 +55,7 @@
  */
 
 #include "leia_conv_neurd_cpu.h"
+#include "leia_conv_policy.h"
 #include "leia_lift_depth.h"
 #include "leia_lift_viewpoint.h"
 #include "leia_neurd_sig.h"
@@ -1123,6 +1124,18 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 	return g.module_status;
 }
 
+//! The Scale setting's height (NeurD's input autoscaling), 0 = none.
+static uint32_t
+views_scale_h(int32_t autoscaling)
+{
+	switch (autoscaling) {
+	case NEURD_INPUT_AUTOSCALING_720P: return 720;
+	case NEURD_INPUT_AUTOSCALING_1080P: return 1080;
+	case NEURD_INPUT_AUTOSCALING_1440P: return 1440;
+	default: return 0;
+	}
+}
+
 extern "C" void
 leia_lift_neurd_get_status(struct leia_lift_neurd *lift, struct leia_lift_neurd_status *out)
 {
@@ -1157,6 +1170,7 @@ leia_lift_neurd_get_status(struct leia_lift_neurd *lift, struct leia_lift_neurd_
 	out->latency_ns = g.latency_ns;
 	out->nd_luid = 0;
 	out->vk_interop = ready && g.vk;
+	out->views_scale_h = views_scale_h(g.k.autoscaling);
 }
 
 extern "C" bool
@@ -1483,10 +1497,17 @@ convert_impl(struct leia_lift_neurd *lift,
 		vdepth = nullptr;
 	}
 	if (vk) {
+		// The views NeurD writes (its input-autoscaled size, into the target's
+		// top-left): the target must hold them; stream_get_output_desc sizes it to
+		// exactly that, so the runtime's equal tiles are NeurD's views.
+		uint32_t nd_vw = 0, nd_vh = 0;
+		if (vin != nullptr) {
+			leia_conv_neurd_view_size(vin->width, vin->height, views_scale_h(g.k.autoscaling), &nd_vw, &nd_vh);
+		}
 		// 64-bit: no width can wrap the comparisons. Rows must fit the allocation.
 		if (lift == nullptr || params == nullptr || vviews == nullptr || vin->fd < 0 || vviews->fd < 0 ||
 		    vin->width == 0 || vin->height == 0 || (uint64_t)vin->stride < (uint64_t)vin->width * 4u ||
-		    (uint64_t)vviews->width < (uint64_t)vin->width * 2u || vviews->height < vin->height ||
+		    (uint64_t)vviews->width < (uint64_t)nd_vw * 2u || vviews->height < nd_vh ||
 		    (uint64_t)vviews->stride < (uint64_t)vviews->width * 4u ||
 		    (uint64_t)vin->stride * vin->height > vin->allocation_size ||
 		    (uint64_t)vviews->stride * vviews->height > vviews->allocation_size) {
@@ -1754,6 +1775,14 @@ convert_impl(struct leia_lift_neurd *lift,
 			}
 			if (st == NEURD_SUCCESS) {
 				converted = true;
+				// NeurD writes its views at its own size into the target's top-left; the
+				// target is sized to match (leia_conv_neurd_view_size). A mismatch would
+				// put the second view off its tile: say so once.
+				if (co.views.width != vviews->width || co.views.height != vviews->height) {
+					LIFT_WARN_ONCE("Leia conversion: NeurD wrote %ux%u views into a %ux%u target (input %ux%u): "
+					               "the views are not where the runtime cuts them",
+					               co.views.width, co.views.height, vviews->width, vviews->height, in_w, in_h);
+				}
 				// A frame whose depth failed keeps its views with outputs->depth empty.
 				ex_depth_ok = cp.want_depth != NEURD_FALSE && co.depth.width > 0;
 #ifdef DXR_LEIA_NEURD_HAS_VK_DEPTH

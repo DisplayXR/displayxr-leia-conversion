@@ -984,8 +984,18 @@ lc_stream_get_output_desc(struct xrt_conversion_plugin_instance *inst,
 	struct xrt_conv_output_desc full = {};
 	full.struct_size = out->struct_size;
 	if (s.cap_id == LEIA_CONV_CAP_VIEWS_MONO) {
-		leia_conv_views_extent(input_width, input_height, 2u, s.layout == XRT_CONV_VIEWS_ARRAY, kMaxTexDim,
-		                       &full.views_width, &full.views_height);
+		// Per view, the size NeurD renders at (POSIX: input autoscaling; 0 on
+		// Windows = the input size): the GPU lane writes NeurD's views straight
+		// into this target, and the runtime cuts it into equal tiles.
+		uint32_t scale_h = 0;
+		{
+			std::lock_guard<std::mutex> g(d->mtx);
+			scale_h = d->snap.status.views_scale_h;
+		}
+		uint32_t vw = input_width, vh = input_height;
+		leia_conv_neurd_view_size(input_width, input_height, scale_h, &vw, &vh);
+		leia_conv_views_extent(vw, vh, 2u, s.layout == XRT_CONV_VIEWS_ARRAY, kMaxTexDim, &full.views_width,
+		                       &full.views_height);
 		full.views_format = XRT_CONV_FMT_RGBA8_UNORM;
 		if (s.want_depth) {
 			leia_conv_depth_extent(input_width, input_height, kAuxDepthMaxEdge, &full.depth_width,
