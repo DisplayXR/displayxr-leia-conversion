@@ -331,6 +331,11 @@ struct leia_lift_neurd_status
 	//! POSIX arm, READY: ...and returns the float depth of the same inference on that
 	//! lane, into an R32F OPAQUE_FD target (NeurD >= 0.5.2). Always false on Windows.
 	bool vk_depth;
+	//! POSIX arm: the input autoscaling height NeurD renders the views at (Scale
+	//! setting: 720 / 1080 / 1440; 0 = the input size), for sizing the views
+	//! target (leia_conv_neurd_view_size). Always 0 on Windows, whose module
+	//! resamples NeurD's own output into any target.
+	uint32_t views_scale_h;
 };
 
 void

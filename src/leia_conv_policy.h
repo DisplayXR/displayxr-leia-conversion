@@ -143,6 +143,19 @@ void
 leia_conv_views_extent(
     uint32_t in_w, uint32_t in_h, uint32_t views, bool array_layout, uint32_t max_dim, uint32_t *out_w, uint32_t *out_h);
 
+/*!
+ * The size NeurD renders each view at for an in_w x in_h input under input
+ * autoscaling to @p scale_h rows (720 / 1080 / 1440; 0 = none): NeurD's own
+ * rule (Config::adjust): an input taller than scale_h is scaled to that height,
+ * aspect kept, both edges down to a multiple of 4; then both down to even.
+ * NeurD_convert_stream_vk_ex writes the views at this size into the top-left of
+ * the views target, so the POSIX GPU lane sizes its target with it: a 3:2 input
+ * of 1920x1280 under 1080p renders 1620x1080 views, and a 3840x1280 target cut
+ * at 1920 put the right view 300 px off.
+ */
+void
+leia_conv_neurd_view_size(uint32_t in_w, uint32_t in_h, uint32_t scale_h, uint32_t *out_w, uint32_t *out_h);
+
 //! Depth target extent: the input size with its long edge capped at @p max_edge (never upscaled, never 0).
 void
 leia_conv_depth_extent(uint32_t in_w, uint32_t in_h, uint32_t max_edge, uint32_t *out_w, uint32_t *out_h);
