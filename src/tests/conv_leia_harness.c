@@ -47,6 +47,56 @@
 #include <strings.h>
 #include <time.h>
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOSurface/IOSurface.h>
+
+/*!
+ * --iosurface: the conversion host's macOS GPU lane, in process. Images are
+ * GLOBAL IOSurfaces with a pixel format, as the runtime's glue and the host
+ * create them (xrt_conv_image::handle = the IOSurfaceRef).
+ */
+static IOSurfaceRef
+harness_surface(uint32_t w, uint32_t h, uint32_t fmt)
+{
+	int32_t fourcc = fmt == XRT_CONV_FMT_R32_FLOAT ? 'L00f'
+	                 : (fmt == XRT_CONV_FMT_BGRA8_UNORM || fmt == XRT_CONV_FMT_BGRA8_SRGB) ? 'BGRA'
+	                                                                                        : 'RGBA';
+	int32_t iw = (int32_t)w, ih = (int32_t)h, bpe = 4;
+	CFStringRef keys[5] = {CFSTR("IOSurfaceWidth"), CFSTR("IOSurfaceHeight"), CFSTR("IOSurfaceBytesPerElement"),
+	                       CFSTR("IOSurfacePixelFormat"), CFSTR("IOSurfaceIsGlobal")};
+	CFNumberRef n[4] = {CFNumberCreate(NULL, kCFNumberSInt32Type, &iw), CFNumberCreate(NULL, kCFNumberSInt32Type, &ih),
+	                    CFNumberCreate(NULL, kCFNumberSInt32Type, &bpe),
+	                    CFNumberCreate(NULL, kCFNumberSInt32Type, &fourcc)};
+	CFTypeRef v[5] = {n[0], n[1], n[2], n[3], kCFBooleanTrue};
+	CFDictionaryRef d = CFDictionaryCreate(NULL, (const void **)keys, (const void **)v, 5,
+	                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	for (int i = 0; i < 4; i++) {
+		CFRelease(n[i]);
+	}
+	IOSurfaceRef s = IOSurfaceCreate(d);
+	CFRelease(d);
+	return s;
+}
+
+//! Copy rows of @p row_bytes between host memory and @p s (to_surface: into it).
+static void
+harness_surface_copy(IOSurfaceRef s, void *host, uint32_t host_stride, uint32_t row_bytes, uint32_t rows, bool to_surface)
+{
+	IOSurfaceLock(s, to_surface ? 0 : kIOSurfaceLockReadOnly, NULL);
+	uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(s);
+	const size_t pitch = IOSurfaceGetBytesPerRow(s);
+	for (uint32_t y = 0; y < rows; y++) {
+		if (to_surface) {
+			memcpy(base + y * pitch, (uint8_t *)host + (size_t)y * host_stride, row_bytes);
+		} else {
+			memcpy((uint8_t *)host + (size_t)y * host_stride, base + y * pitch, row_bytes);
+		}
+	}
+	IOSurfaceUnlock(s, to_surface ? 0 : kIOSurfaceLockReadOnly, NULL);
+}
+#endif
+
 #define MAX_SETTINGS 32
 
 static const char *g_keys[MAX_SETTINGS];
@@ -150,6 +200,7 @@ main(int argc, char **argv)
 	int n_eye_x = 1;
 	float eye_y = 0.0f, eye_z = 0.6f, rect_w = 0.344f, rect_h = 0.194f;
 	bool use_rect = true;
+	bool use_iosurface = false; //!< --iosurface (macOS): the IOSurface GPU lane
 	const char *depth_out = NULL;
 	bool list_settings = false;
 	for (int i = 1; i < argc; i++) {
@@ -202,6 +253,13 @@ main(int argc, char **argv)
 			i++;
 		} else if (strcmp(a, "--no-rect") == 0) {
 			use_rect = false;
+		} else if (strcmp(a, "--iosurface") == 0) {
+#ifdef __APPLE__
+			use_iosurface = true;
+#else
+			fprintf(stderr, "--iosurface: macOS only\n");
+			return 2;
+#endif
 		} else if (strcmp(a, "--list-settings") == 0) {
 			list_settings = true;
 		} else if (strcmp(a, "--depth") == 0 && v) {
@@ -429,6 +487,25 @@ main(int argc, char **argv)
 	im->format = XRT_CONV_FMT_RGBA8_UNORM;
 	im->row_stride = (uint32_t)w * 4u;
 	im->sync.kind = XRT_CONV_SYNC_NONE;
+#ifdef __APPLE__
+	IOSurfaceRef s_in = NULL, s_views = NULL, s_depth = NULL;
+	if (use_iosurface) {
+		s_in = harness_surface((uint32_t)w, (uint32_t)h, XRT_CONV_FMT_RGBA8_UNORM);
+		s_views = harness_surface(od.views_width, od.views_height, od.views_format);
+		s_depth = depth != NULL ? harness_surface(od.depth_width, od.depth_height, XRT_CONV_FMT_R32_FLOAT) : NULL;
+		if (s_in == NULL || s_views == NULL || (depth != NULL && s_depth == NULL)) {
+			fprintf(stderr, "--iosurface: IOSurfaceCreate failed\n");
+			return 1;
+		}
+		harness_surface_copy(s_in, rgba, (uint32_t)w * 4u, (uint32_t)w * 4u, (uint32_t)h, true);
+		im->memory_kind = XRT_CONV_MEM_IOSURFACE;
+		im->handle = (uint64_t)(uintptr_t)s_in;
+		im->cpu_ptr = NULL;
+		im->row_stride = 0;
+		printf("transport: IOSurface (input %u, views %u, depth %u)\n", IOSurfaceGetID(s_in), IOSurfaceGetID(s_views),
+		       s_depth != NULL ? IOSurfaceGetID(s_depth) : 0u);
+	}
+#endif
 
 	const int frames_per_eye = frames;
 	frames = frames_per_eye * n_eye_x;
@@ -478,6 +555,14 @@ main(int argc, char **argv)
 		fo.views.format = od.views_format;
 		fo.views.row_stride = vstride;
 		fo.views.sync.kind = XRT_CONV_SYNC_NONE;
+#ifdef __APPLE__
+		if (use_iosurface) {
+			fo.views.memory_kind = XRT_CONV_MEM_IOSURFACE;
+			fo.views.handle = (uint64_t)(uintptr_t)s_views;
+			fo.views.cpu_ptr = NULL;
+			fo.views.row_stride = 0;
+		}
+#endif
 		if (depth != NULL) {
 			fo.depth.memory_kind = XRT_CONV_MEM_CPU;
 			fo.depth.import_key = 3;
@@ -488,6 +573,14 @@ main(int argc, char **argv)
 			fo.depth.format = XRT_CONV_FMT_R32_FLOAT;
 			fo.depth.row_stride = od.depth_width * 4u;
 			fo.depth.sync.kind = XRT_CONV_SYNC_NONE;
+#ifdef __APPLE__
+			if (use_iosurface) {
+				fo.depth.memory_kind = XRT_CONV_MEM_IOSURFACE;
+				fo.depth.handle = (uint64_t)(uintptr_t)s_depth;
+				fo.depth.cpu_ptr = NULL;
+				fo.depth.row_stride = 0;
+			}
+#endif
 		}
 		const double t0 = now_ms();
 		const xrt_result_t r = iface->stream_convert(inst, stream, &fin, &pa, &fo);
@@ -503,6 +596,11 @@ main(int argc, char **argv)
 			       fo.depth_info.suggest_flags, fo.depth_info.relief_valid, (double)fo.depth_info.relief_scale,
 			       (double)fo.depth_info.relief_offset, fo.depth_info.same_inference,
 			       (unsigned long long)fo.depth_info.provider_frame_id);
+#ifdef __APPLE__
+			if (use_iosurface && s_depth != NULL) {
+				harness_surface_copy(s_depth, depth, od.depth_width * 4u, od.depth_width * 4u, od.depth_height, false);
+			}
+#endif
 			FILE *df = fopen(depth_out, "wb");
 			if (df != NULL) {
 				fwrite(depth, 4, (size_t)od.depth_width * od.depth_height, df);
@@ -518,6 +616,11 @@ main(int argc, char **argv)
 			} else {
 				snprintf(name, sizeof(name), "%s", out_png);
 			}
+#ifdef __APPLE__
+			if (use_iosurface) {
+				harness_surface_copy(s_views, views, vstride, vstride, od.views_height, false);
+			}
+#endif
 			stbi_write_png(name, (int)od.views_width, (int)od.views_height, 4, views, (int)vstride);
 			printf("wrote %s (eye_x=%+.3f)\n", name, (double)ex);
 		}
@@ -548,6 +651,17 @@ main(int argc, char **argv)
 	}
 	iface->stream_destroy(inst, stream);
 	iface->destroy(inst);
+#ifdef __APPLE__
+	if (s_in != NULL) {
+		CFRelease(s_in);
+	}
+	if (s_views != NULL) {
+		CFRelease(s_views);
+	}
+	if (s_depth != NULL) {
+		CFRelease(s_depth);
+	}
+#endif
 	stbi_image_free(rgba);
 	free(views);
 	free(depth);

@@ -148,6 +148,10 @@ if(NOT WIN32)
     file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_vk REGEX "NeurD_convert_stream_vk_ex[ ]*[(]")
     # NeurD >= 0.5.2: float depth on the GPU lane (an R32F target, NeurD_vk_caps::depth_pix_fmts).
     file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_vk_depth REGEX "NEURD_VK_USAGE_DEPTH")
+    # NeurD >= 0.5.2 on macOS: the IOSurface family (_mtl), the runtime's macOS GPU lane.
+    file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_mtl REGEX "NeurD_convert_stream_mtl_ex[ ]*[(]")
+    # NeurD >= 0.5.2: NEURD_PROP_PIPELINE (infer frame N while frame N-1 renders).
+    file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_pipeline REGEX "NEURD_PROP_PIPELINE")
     function(leia_conv_configure_posix tgt)
         target_include_directories(${tgt} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}
@@ -166,6 +170,14 @@ if(NOT WIN32)
                 target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_VK_DEPTH)
             endif()
         endif()
+        if(APPLE AND _lc_mtl AND _lc_cpu_ex)
+            # The runtime's macOS GPU lane: global IOSurfaces in and out (NeurD's _mtl family).
+            target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_MTL)
+            if(_lc_pipeline)
+                target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_PIPELINE)
+            endif()
+            target_link_libraries(${tgt} PRIVATE "-framework IOSurface" "-framework CoreFoundation")
+        endif()
         set_target_properties(${tgt} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
             POSITION_INDEPENDENT_CODE ON)
@@ -180,6 +192,9 @@ if(NOT WIN32)
         if(_lc_vk_depth)
             set(_lc_cpu_ex_note "${_lc_cpu_ex_note} with float depth")
         endif()
+    endif()
+    if(APPLE AND _lc_mtl AND _lc_cpu_ex)
+        set(_lc_cpu_ex_note "${_lc_cpu_ex_note}; NeurD_convert_stream_mtl_ex: GPU lane (IOSurface)")
     endif()
     if(APPLE)
         set(_lc_suffix ".dylib")
@@ -255,6 +270,10 @@ if(NOT WIN32)
         add_executable(conv_leia_harness tests/conv_leia_harness.c)
         target_include_directories(conv_leia_harness PRIVATE "${_lc_stb}")
         target_link_libraries(conv_leia_harness PRIVATE xrt-interfaces ${CMAKE_DL_LIBS} m)
+        if(APPLE)
+            # --iosurface: the conversion host's macOS GPU lane, in process.
+            target_link_libraries(conv_leia_harness PRIVATE "-framework IOSurface" "-framework CoreFoundation")
+        endif()
         add_dependencies(conv_leia_harness DisplayXR-LeiaConversion)
         add_test(NAME test_conv_leia_posix_absent
             COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
@@ -268,7 +287,7 @@ if(NOT WIN32)
             COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
                     --list-settings)
         set_tests_properties(test_conv_leia_posix_settings PROPERTIES
-            PASS_REGULAR_EXPRESSION "settings: 18 declared")
+            PASS_REGULAR_EXPRESSION "settings: 19 declared")
         # The function-table guard (neurd_table_has): a fake 0.5.0 libNeurD whose
         # table ends right before a PROT_NONE page. The provider must reach READY
         # without reading past the table and take convert_stream_cpu_ex ONLY when

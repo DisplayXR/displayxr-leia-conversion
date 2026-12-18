@@ -331,6 +331,9 @@ struct leia_lift_neurd_status
 	//! POSIX arm, READY: ...and returns the float depth of the same inference on that
 	//! lane, into an R32F OPAQUE_FD target (NeurD >= 0.5.2). Always false on Windows.
 	bool vk_depth;
+	//! macOS, READY: the loaded NeurD converts IOSurfaces (NeurD_convert_stream_mtl_ex,
+	//! RGBA8 / BGRA8 in and out): the runtime's macOS GPU lane. Depth stays on the host.
+	bool mtl_interop;
 };
 
 void

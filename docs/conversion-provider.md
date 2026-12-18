@@ -360,12 +360,28 @@ rect-relative or panel viewpoints, `--depth d.f32` requests the aux depth. Witho
 `--neurd-path build/src/fake_neurd/<short|short_sized|full|full_sized>/libNeurD.so
 --expect ready` the table guard, and `--list-settings` prints what `describe_settings` declares.
 
-## macOS (`DisplayXR-LeiaConversion.dylib`, CPU transport)
+## macOS (`DisplayXR-LeiaConversion.dylib`, CPU transport and IOSurface GPU lane)
 
 The POSIX arm, built for macOS (`DXR_CONV_MACOS` in `CMakeLists.txt`): the same provider source,
 the same NeurD module (`leia_conv_neurd_posix.cpp`) and the same CPU transport as desktop Linux.
-On macOS the runtime offers providers host memory only: its conversion host's GPU lane is
-`OPAQUE_FD`, which MoltenVK cannot export, so a GPU (`IOSURFACE`) lane is later work on both sides.
+
+**GPU lane (IOSurface).** With NeurD headers that have `NeurD_convert_stream_mtl_ex` (0.5.2,
+`DXR_LEIA_NEURD_HAS_MTL`) and a loaded NeurD whose backend imports RGBA8 / BGRA8 IOSurfaces
+(`NeurD_get_mtl_caps`), the views capability also declares `XRT_CONV_MEM_IOSURFACE`. Frames then
+arrive as IOSurfaces (`handle` = the `IOSurfaceRef`) and the views go into the runtime's IOSurface
+target, through `NeurD_convert_stream_mtl_ex` with the same parameters and camera as the CPU lane:
+no host copy of the frame or the views. NeurD keeps the float depth of the same inference in host
+memory; it is written into the depth target (an R32F IOSurface, under `IOSurfaceLock`). The
+runtime side is the conversion host's macOS lane: global IOSurfaces sent by ID
+(displayxr-runtime, `conv_host_wire.h`). Against a runtime without it the provider stays on the
+CPU lane. `conv_leia_harness --iosurface` drives this lane in process.
+
+**`Pipeline`** (default `1`; `0` turns it off): on this lane, sets `NEURD_PROP_PIPELINE` on the stream (NeurD
+0.5.2+), so the model of frame N runs on the Neural Engine while the GPU renders frame N-1. Views
+and depth are one frame late; a seek or a pause over 250 ms converts the frame with its own depth.
+NeurD pipelines its first stream only. Takes effect when the provider loads (`conv set` + the
+conversion host restarting). Live in DXR Browser on an M1 Pro (1080p video, Leia display): 21–28
+fps unpipelined, 42 fps pipelined.
 
 | | Linux | macOS |
 |---|---|---|
@@ -409,7 +425,9 @@ CoreML, 1280x720 still, off-axis camera from the runtime's default viewpoints): 
 (model load), convert median 37 ms (29 ms of it in NeurD), with the aux depth 39 ms; views and a
 1024x576 R32F depth of the same inference.
 
-**Not yet on macOS:** the `.pkg` (payload under `/Library/Application Support/DisplayXR/`, the
-runtime's trusted prefix, as the Leia SR plug-in's `installer/macos/build_pkg.sh` does), the CI
-lane, and the GPU lane (`IOSURFACE` in and out over NeurD's `_mtl` calls, which needs the runtime's
-conversion host to offer IOSurfaces first).
+Same frame, 1920x1080 in, 3840x1080 views and 1024x576 depth (`conv_leia_harness`, 120 frames):
+CPU lane 51 ms median, IOSurface lane (`--iosurface`) 29–32 ms, pipelined (`--set Pipeline=1`)
+19.5 ms; views within 0.1/255 of the CPU
+lane's (PSNR 56 dB), depth within 0.13 of 255.
+
+**Not yet on macOS:** the CI lane. The `.pkg` is `installer/macos/build_pkg.sh`.

@@ -98,6 +98,36 @@ leia_lift_neurd_convert_vk(struct leia_lift_neurd *lift,
                            const struct leia_conv_vk_image *depth,
                            bool *depth_written);
 
+/*!
+ * A GPU image the runtime shares with this provider on macOS
+ * (XRT_CONV_MEM_IOSURFACE, the conversion host's IOSurface lane): @p surface is
+ * the IOSurfaceRef, borrowed for the call; @p key (the image's import_key) is
+ * stable for the surface's lifetime, so the module imports each key once.
+ */
+struct leia_conv_mtl_image
+{
+	void *surface;
+	uint64_t key;
+	uint32_t width, height;
+};
+
+/*!
+ * As leia_lift_neurd_convert_vk, on macOS: the RGBA8 / BGRA8 IOSurface @p in on
+ * stream @p id into the side-by-side RGBA8 / BGRA8 @p views surface (2 x width by
+ * height or larger), same parameters and camera, through
+ * NeurD_convert_stream_mtl_ex. Needs the status' mtl_interop. The float depth of
+ * the same inference stays in host memory, as on the CPU lane:
+ * leia_lift_neurd_get_depth's resource. [S] only. Never throws.
+ */
+bool
+leia_lift_neurd_convert_mtl(struct leia_lift_neurd *lift,
+                            uint64_t id,
+                            const struct leia_conv_mtl_image *in,
+                            const struct leia_lift_neurd_params *params,
+                            const float *viewpoints_m,
+                            uint32_t viewpoint_floats,
+                            const struct leia_conv_mtl_image *views);
+
 #ifdef __cplusplus
 }
 #endif
