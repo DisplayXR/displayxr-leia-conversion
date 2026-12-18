@@ -28,7 +28,7 @@ this repo's work.
   the conversion host the environment is the service's. A new key goes in three places together:
   the module's `read_knobs`, `g_settings` in `src/leia_conv_plugin.cpp` (`describe_settings`), and
   the table in `docs/conversion-provider.md`. The Windows test pins the count (17), the Linux
-  ctest too (18).
+  ctest too (19).
 - **Read and write boundary structs only within their `struct_size`.** The `[C]` slots answer from
   a snapshot under a short mutex, never across a module or D3D11 call.
 - **Verify NeurD before it is loaded** (`src/leia_neurd_sig.{h,c}`, `leia_neurd_sig_win.c`; the
