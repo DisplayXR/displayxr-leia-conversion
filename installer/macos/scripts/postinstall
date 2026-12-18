@@ -1,0 +1,35 @@
+#!/bin/bash
+# Copyright 2026, Leia Inc.
+# SPDX-License-Identifier: Apache-2.0
+#
+# postinstall: DisplayXR Leia conversion provider (macOS .pkg).
+#
+# The payload (dylib, manifest, uninstaller) is in place. A running
+# displayxr-service keeps the OLD provider mapped (and its conversion-host
+# children) until it restarts: restart it only if it was running, never start
+# one that was not. Same rule as the Leia SR plug-in's .pkg.
+
+TARGET_VOL="${3:-/}"
+AGENT_LABEL="com.displayxr.service"
+
+log() { echo "[leia-conversion postinstall] $*"; }
+
+if [ "$TARGET_VOL" != "/" ]; then
+    log "installed to $TARGET_VOL (not the running system): no service restart"
+    exit 0
+fi
+console_user="$(stat -f%Su /dev/console 2>/dev/null || true)"
+if [ -z "$console_user" ] || [ "$console_user" = "root" ]; then
+    log "no console user: no service restart"
+    exit 0
+fi
+console_uid="$(id -u "$console_user" 2>/dev/null || true)"
+[ -n "$console_uid" ] || exit 0
+if launchctl print "gui/$console_uid/$AGENT_LABEL" 2>/dev/null | grep -q 'state = running'; then
+    log "restarting $AGENT_LABEL for $console_user so it loads the new provider"
+    launchctl kickstart -k "gui/$console_uid/$AGENT_LABEL" 2>/dev/null ||
+        log "kickstart failed: restart the DisplayXR service (or log out and in)"
+else
+    log "$AGENT_LABEL not running: nothing to restart"
+fi
+exit 0
