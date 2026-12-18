@@ -43,6 +43,7 @@ and NeurD's **public headers** (Leia-private; fetched from `LeiaInc/media_sdk` a
 
 ```bash
 ./scripts/build-linux.sh           # Linux: build + every check + ctest
+./scripts/build-macos.sh           # macOS: the same for DisplayXR-LeiaConversion.dylib
 ./scripts/build-linux.sh --pure    # any OS: only the pure layers and their tests (no runtime, no headers)
 ./scripts/package_deb.sh           # Linux: the .deb (build on Ubuntu 22.04)
 ```

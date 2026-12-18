@@ -45,6 +45,12 @@
  *    library's directory pass the root-owned check: deleting SIGNATURES from a
  *    new install, or editing VERSION.txt in a user directory, cannot turn
  *    enforcement into audit.
+ *  - macOS (leia_sig_decide_macos): the same manifest check, but no NeurD
+ *    release for macOS is signed yet (its .pkg is not), so a version threshold
+ *    cannot decide. Enforce when the candidate carries a manifest; otherwise
+ *    load an unsigned library only from a root-only location (the .pkg's
+ *    /Library/Application Support/Immersity/NeurD-Runtime) after one WARN, and
+ *    refuse it anywhere else. Only root can have put a library there.
  *
  * Plain C, no NeurD header: built and tested on every lane.
  */
@@ -140,6 +146,17 @@ leia_sig_decide(enum leia_sig_mode mode,
                 uint64_t version,
                 uint64_t min_signed_version,
                 const char **why);
+
+/*!
+ * The macOS policy for one candidate (no signed macOS release exists yet).
+ *
+ * @param mode         the SignatureCheck setting
+ * @param has_manifest SIGNATURES or SIGNATURES.sig exists next to it
+ * @param location_ok  the library and every parent directory are root-only
+ * @param why          out: why this policy, a static string
+ */
+enum leia_sig_policy
+leia_sig_decide_macos(enum leia_sig_mode mode, bool has_manifest, bool location_ok, const char **why);
 
 //! Whether to load: verified, or the policy is audit.
 static inline bool
