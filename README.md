@@ -5,12 +5,12 @@ through Leia's **NeurD** module: depth from an image or a video, and a stereo pa
 whose views follow the tracked viewer. It is a DisplayXR **conversion provider**
 (runtime ADR-053), registered as `leia-conversion` at probe order 50 (the vendor band).
 
-| | Windows | desktop Linux |
-|---|---|---|
-| Binary | `DisplayXR-LeiaConversion.dll` | `DisplayXR-LeiaConversion.so` |
-| Transport | D3D11 (shared NT handles, the provider's own device) | host memory (NeurD's CPU entry point) |
-| Package | `DisplayXRLeiaConversionSetup-<ver>.exe` | `displayxr-leia-conversion_<ver>_<arch>.deb` |
-| Capabilities | `DEPTH_MONO`, `DEPTH_VIDEO`, `VIEWS_MONO` (2 views) | `VIEWS_MONO` (2 views) |
+| | Windows | desktop Linux | macOS (build only) |
+|---|---|---|---|
+| Binary | `DisplayXR-LeiaConversion.dll` | `DisplayXR-LeiaConversion.so` | `DisplayXR-LeiaConversion.dylib` |
+| Transport | D3D11 (shared NT handles, the provider's own device) | host memory (NeurD's CPU entry point) | host memory (the Linux arm's source) |
+| Package | `DisplayXRLeiaConversionSetup-<ver>.exe` | `displayxr-leia-conversion_<ver>_<arch>.deb` | none yet |
+| Capabilities | `DEPTH_MONO`, `DEPTH_VIDEO`, `VIEWS_MONO` (2 views) | `VIEWS_MONO` (2 views) | `VIEWS_MONO` (2 views) |
 
 > **Status: no release yet.** This repository was split out of the Leia SR display plug-in
 > (`displayxr-leia-plugin`), which carried the provider until v2.23.0. See
@@ -45,6 +45,7 @@ and NeurD's **public headers** (Leia-private; fetched from `LeiaInc/media_sdk` a
 ./scripts/build-linux.sh           # Linux: build + every check + ctest
 ./scripts/build-linux.sh --pure    # any OS: only the pure layers and their tests (no runtime, no headers)
 ./scripts/package_deb.sh           # Linux: the .deb (build on Ubuntu 22.04)
+./scripts/build-macos.sh           # macOS: build + every check + ctest (no package yet)
 ```
 ```bat
 scripts\build-windows.bat all      REM Windows: DLL + tests + NSIS installer
