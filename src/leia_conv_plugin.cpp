@@ -1646,6 +1646,9 @@ const struct xrt_component_setting_desc g_settings[] = {
     {"Scale", XRT_COMPONENT_SETTING_TYPE_ENUM, "1080p", "none | 720p | 1080p | 1440p (input autoscaling)"},
     {"TimingLog", XRT_COMPONENT_SETTING_TYPE_INT, "0", "0..3600 s between per-stage timing lines of each stream; 0 = off"},
     {"LogFile", XRT_COMPONENT_SETTING_TYPE_STRING, "", "absolute path: also append the provider's log lines to this file"},
+    {"Pipeline", XRT_COMPONENT_SETTING_TYPE_BOOL, "1",
+     "1 = a frame's depth is inferred while the previous frame renders (views one frame late, up to ~2x the frame rate); "
+     "0 = each frame waits for its own depth"},
 #else
     {"NeurDPath", XRT_COMPONENT_SETTING_TYPE_STRING, "",
      "absolute path of the Leia conversion runtime's library; when set it is the only place looked at"},
