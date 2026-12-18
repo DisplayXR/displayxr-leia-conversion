@@ -296,6 +296,8 @@ struct knobs
 	float y_gain = kDefaultYGain;
 	float z_gain = kDefaultZGain;
 	bool offaxis = true;
+	//! Pipeline: NEURD_PROP_PIPELINE (views one frame late, up to ~2x the frame rate).
+	bool pipeline = true;
 	float relief_m = kDefaultReliefM;
 	float metric_relief_max_m = kDefaultMetricReliefMaxM;
 	//! SignatureCheck: auto (the policy in leia_neurd_sig.h) | enforce | audit.
@@ -403,6 +405,9 @@ read_knobs()
 	}
 	if (setting_lookup("OffAxis", v, sizeof(v))) {
 		k.offaxis = !(strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0);
+	}
+	if (setting_lookup("Pipeline", v, sizeof(v))) {
+		k.pipeline = !(strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0);
 	}
 	if (setting_lookup("SignatureCheck", v, sizeof(v)) && !leia_sig_parse_mode(v, &k.sig_mode)) {
 		U_LOG_W("Leia conversion: SignatureCheck='%s' not recognised (auto | enforce | audit) — auto", v);
@@ -1022,6 +1027,19 @@ leia_lift_neurd_activate(struct leia_lift_neurd *lift)
 	NeurD_set_prop_1i(nd, NEURD_PROP_OUTPUT_TYPE, NEURD_OUTPUT_IMAGE_TYPE_SBS);
 	NeurD_set_prop_1i(nd, NEURD_PROP_INPUT_AUTOSCALING, g.k.autoscaling);
 	NeurD_set_prop_1i(nd, NEURD_PROP_INPAINT_TYPE, NEURD_INPAINT_TYPE_V1_STRETCH);
+	// Pipeline: NEURD_PROP_PIPELINE, process-wide (NeurD pipelines its first stream only). Kept out
+	// of the per-convert props: a NeurD older than 0.5.2 refuses it (INVALID_ARG), which must not
+	// cost the stream its other props. 15 = NEURD_PROP_PIPELINE, for headers that predate it.
+	{
+		const enum NeurD_prop prop_pipeline = (enum NeurD_prop)15;
+		const enum NeurD_status ps = NeurD_set_prop_1i(nd, prop_pipeline, g.k.pipeline ? NEURD_TRUE : NEURD_FALSE);
+		if (ps == NEURD_SUCCESS) {
+			U_LOG_W("Leia conversion: NeurD pipeline %s (Pipeline setting)", g.k.pipeline ? "on" : "off");
+		} else {
+			U_LOG_W("Leia conversion: this NeurD has no pipeline property (%s); Pipeline setting ignored",
+			        status_str(ps));
+		}
+	}
 	if (g.k.backend != kBackendAuto && LEIA_NEURD_HAS(nd, set_backend)) {
 		const enum NeurD_status bs = NeurD_set_backend(nd, (enum NeurD_backend)g.k.backend);
 		if (bs != NEURD_SUCCESS) {
