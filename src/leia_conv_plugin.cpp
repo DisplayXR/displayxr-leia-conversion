@@ -43,6 +43,9 @@
 #include <algorithm>
 #include <strings.h>
 #include <unistd.h> // getpid (LogFile)
+#ifdef DXR_LEIA_NEURD_HAS_MTL
+#include <IOSurface/IOSurface.h> // the macOS GPU lane's depth target (host depth written under a lock)
+#endif
 #define _stricmp strcasecmp
 #else
 #include "leia_conv_d3d11.h"
@@ -386,6 +389,23 @@ views_vk(const struct snapshot &s)
 #endif
 }
 
+/*!
+ * The runtime's macOS GPU lane (IOSurface in and out, NeurD's _mtl family) for
+ * VIEWS_MONO. Depth never goes missing on it: NeurD keeps the float depth of the
+ * same inference in host memory, and convert writes it into the depth target as
+ * the CPU lane does.
+ */
+bool
+views_mtl(const struct snapshot &s)
+{
+#ifdef DXR_LEIA_NEURD_HAS_MTL
+	return s.activated && s.status.module_status == LEIA_LIFT_MODULE_READY && s.status.mtl_interop;
+#else
+	(void)s;
+	return false;
+#endif
+}
+
 bool
 views_offaxis(const struct snapshot &s)
 {
@@ -452,6 +472,10 @@ fill_cap(const struct snapshot &s, uint32_t index, struct xrt_conv_capability *c
 	c->import_memory_kinds = XRT_CONV_MEM_CPU;
 	if (c->task == XRT_CONV_TASK_VIEWS_MONO && views_vk(s)) {
 		c->import_memory_kinds |= XRT_CONV_MEM_VK_OPAQUE_FD;
+	}
+	if (c->task == XRT_CONV_TASK_VIEWS_MONO && views_mtl(s)) {
+		// RGBA8 and BGRA8 both ways: NeurD's _mtl imports either surface format.
+		c->import_memory_kinds |= XRT_CONV_MEM_IOSURFACE;
 	}
 	c->import_sync_kinds = 1u << XRT_CONV_SYNC_NONE;
 #else
@@ -1124,6 +1148,43 @@ timing_record(leia_conv *d,
 	t.last_end_ns = keep_end;
 }
 
+/*!
+ * The host float depth @p dd (NeurD's, row stride width * 4) into the depth
+ * target @p t: host memory (the CPU lane), or on macOS an IOSurface (the GPU
+ * lane, whose depth NeurD keeps on the host), written under IOSurfaceLock at its
+ * own row pitch. Resampled to the target's size and format either way.
+ */
+bool
+write_host_depth(const struct leia_lift_neurd_depth &dd, const struct xrt_conv_image &t)
+{
+	const float *src = static_cast<const float *>(dd.resource);
+	if (src == nullptr || t.array_layer != 0) {
+		return false;
+	}
+	if (t.memory_kind == XRT_CONV_MEM_CPU) {
+		return t.cpu_ptr != nullptr && leia_conv_cpu_write_depth(src, dd.width, dd.height, dd.width * 4u, t.cpu_ptr,
+		                                                         t.byte_size, t.width, t.height, t.row_stride,
+		                                                         t.format);
+	}
+#ifdef DXR_LEIA_NEURD_HAS_MTL
+	if (t.memory_kind == XRT_CONV_MEM_IOSURFACE && t.handle != 0) {
+		IOSurfaceRef surf = (IOSurfaceRef)(uintptr_t)t.handle;
+		if (IOSurfaceGetWidth(surf) != t.width || IOSurfaceGetHeight(surf) != t.height ||
+		    IOSurfaceLock(surf, 0, nullptr) != kIOReturnSuccess) {
+			return false;
+		}
+		const size_t pitch = IOSurfaceGetBytesPerRow(surf);
+		const bool ok = pitch <= UINT32_MAX &&
+		                leia_conv_cpu_write_depth(src, dd.width, dd.height, dd.width * 4u, IOSurfaceGetBaseAddress(surf),
+		                                          (uint64_t)pitch * t.height, t.width, t.height, (uint32_t)pitch,
+		                                          t.format);
+		IOSurfaceUnlock(surf, 0, nullptr);
+		return ok;
+	}
+#endif
+	return false;
+}
+
 xrt_result_t
 lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
                   uint64_t stream,
@@ -1145,7 +1206,23 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	const struct xrt_conv_image &img = in->images[0];
 	// The runtime's POSIX GPU lane: input and views target both OPAQUE_FD.
 	const bool gpu = img.memory_kind == XRT_CONV_MEM_VK_OPAQUE_FD;
-	if (gpu) {
+	// The runtime's macOS GPU lane: input and views target both IOSurfaces (handle = IOSurfaceRef).
+	const bool mtl = img.memory_kind == XRT_CONV_MEM_IOSURFACE;
+	if (mtl) {
+		const struct xrt_conv_image &t = out->views;
+		auto is_rgba = [](uint32_t f) {
+			return f == XRT_CONV_FMT_RGBA8_UNORM || f == XRT_CONV_FMT_RGBA8_SRGB || f == XRT_CONV_FMT_BGRA8_UNORM ||
+			       f == XRT_CONV_FMT_BGRA8_SRGB;
+		};
+		if (t.memory_kind != XRT_CONV_MEM_IOSURFACE || img.handle == 0 || t.handle == 0 || !is_rgba(img.format) ||
+		    !is_rgba(t.format) || t.array_layer != 0 || img.width == 0 || img.height == 0 || t.width == 0 ||
+		    t.height == 0) {
+			LIFT_LOG_ONCE("Leia conversion: IOSurface input (format %u) with views target kind 0x%x (format %u) "
+			              "not convertible (RGBA8 / BGRA8 IOSurfaces both ways)",
+			              img.format, t.memory_kind, t.format);
+			return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
+		}
+	} else if (gpu) {
 		const struct xrt_conv_image &t = out->views;
 		auto is_rgba8 = [](uint32_t f) { return f == XRT_CONV_FMT_RGBA8_UNORM || f == XRT_CONV_FMT_RGBA8_SRGB; };
 		// Rows of row_stride bytes from offset 0 must fit the allocation (64-bit: no wrap).
@@ -1172,7 +1249,7 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	}
 
 	const uint64_t t_start = tm_now_ns();
-	if (!gpu) {
+	if (!gpu && !mtl) {
 		d->bgr.resize((size_t)img.width * img.height * 3u);
 		if (!leia_conv_cpu_pack_bgr8(img.cpu_ptr, img.byte_size, img.width, img.height, img.row_stride,
 		                             img.format, d->bgr.data())) {
@@ -1236,6 +1313,13 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 		                                          dt.width,       dt.height,     dt.row_stride};
 		conv_ok = leia_lift_neurd_convert_vk(d->lift, s.lift_id, &vin, &lp, vfloats > 0 ? vps : nullptr, vfloats,
 		                                     &vviews, gpu_depth ? &vdepth : nullptr, &gpu_depth_written);
+	} else if (mtl) {
+		const struct xrt_conv_image &t = out->views;
+		const struct leia_conv_mtl_image min = {(void *)(uintptr_t)img.handle, img.import_key, img.width,
+		                                        img.height};
+		const struct leia_conv_mtl_image mviews = {(void *)(uintptr_t)t.handle, t.import_key, t.width, t.height};
+		conv_ok = leia_lift_neurd_convert_mtl(d->lift, s.lift_id, &min, &lp, vfloats > 0 ? vps : nullptr, vfloats,
+		                                      &mviews);
 	} else {
 		conv_ok =
 		    leia_lift_neurd_convert_cpu(d->lift, s.lift_id, &src, &lp, vfloats > 0 ? vps : nullptr, vfloats, &res);
@@ -1250,7 +1334,8 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	uint32_t written = 0;
 	if (out->views.memory_kind != 0) {
 		const struct xrt_conv_image &t = out->views;
-		if (!gpu && (t.memory_kind != XRT_CONV_MEM_CPU || t.cpu_ptr == nullptr || t.array_layer != 0 ||
+		if (!gpu && !mtl &&
+		    (t.memory_kind != XRT_CONV_MEM_CPU || t.cpu_ptr == nullptr || t.array_layer != 0 ||
 		             !leia_conv_cpu_write_views(res.data, res.width, res.height, res.stride, 2u, t.cpu_ptr,
 		                                        t.byte_size, t.width, t.height, t.row_stride, t.format))) {
 			LIFT_LOG_ONCE("Leia conversion: views target (kind 0x%x, %ux%u, format %u) not writable",
@@ -1279,10 +1364,7 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	                     (gpu ? gpu_depth_written : dd.resource != nullptr);
 	if (have_dd) {
 		const struct xrt_conv_image &t = out->depth;
-		if (!gpu && (t.memory_kind != XRT_CONV_MEM_CPU || t.cpu_ptr == nullptr || t.array_layer != 0 ||
-		             !leia_conv_cpu_write_depth(static_cast<const float *>(dd.resource), dd.width, dd.height,
-		                                        dd.width * 4u, t.cpu_ptr, t.byte_size, t.width, t.height,
-		                                        t.row_stride, t.format))) {
+		if (!gpu && !write_host_depth(dd, t)) {
 			LIFT_LOG_ONCE("Leia conversion: depth target (kind 0x%x, %ux%u, format %u) not writable",
 			              t.memory_kind, t.width, t.height, t.format);
 			return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
