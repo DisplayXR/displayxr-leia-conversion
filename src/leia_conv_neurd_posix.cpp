@@ -326,6 +326,8 @@ struct knobs
 	float y_gain = kDefaultYGain;
 	float z_gain = kDefaultZGain;
 	bool offaxis = true;
+	//! Pipeline: NEURD_PROP_PIPELINE on the GPU lane's streams (infer N while N-1 renders). Default on.
+	bool pipeline = true;
 	float relief_m = kDefaultReliefM;
 	float metric_relief_max_m = kDefaultMetricReliefMaxM;
 	//! SignatureCheck: auto (the policy in leia_neurd_sig.h) | enforce | audit.
@@ -435,6 +437,9 @@ read_knobs()
 	}
 	if (setting_lookup("OffAxis", v, sizeof(v))) {
 		k.offaxis = !(strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0);
+	}
+	if (setting_lookup("Pipeline", v, sizeof(v))) {
+		k.pipeline = !(strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0);
 	}
 	if (setting_lookup("SignatureCheck", v, sizeof(v)) && !leia_sig_parse_mode(v, &k.sig_mode)) {
 		U_LOG_W("Leia conversion: SignatureCheck='%s' not recognised (auto | enforce | audit) — auto", v);
@@ -959,6 +964,7 @@ struct lift_stream
 	bool sp_off;      //!< per-stream props refused once: process-wide from then on
 	bool sp_conv_set; //!< CONVERGENCE overridden once (NeurD keeps a per-stream auto result after that)
 	int32_t sp_inpaint = -1, sp_autoconv = -1, sp_dilate = -1;
+	int32_t sp_pipeline = -1; //!< NEURD_PROP_PIPELINE as last set on this stream (-1 = not yet)
 	float sp_gain = NAN, sp_conv = NAN;
 	// The Windows module's per-stream camera state.
 	bool aux_depth = false;     //!< the runtime asked for the depth of the same inference
@@ -1348,6 +1354,7 @@ leia_lift_neurd_stream_create(struct leia_lift_neurd *lift,
 	s.mode = desc->mode;
 	s.ns = ns;
 	s.sp_inpaint = s.sp_autoconv = s.sp_dilate = -1;
+	s.sp_pipeline = -1;
 	s.sp_gain = s.sp_conv = NAN;
 	s.aux_depth = (desc->aux_outputs & LEIA_LIFT_AUX_DEPTH) != 0;
 	// As the Windows module: the float depth of each convert when the runtime asked
@@ -1905,6 +1912,23 @@ convert_impl(struct leia_lift_neurd *lift,
 				return false; // logged by mtl_import_locked
 			}
 			cp.output_pix_fmt = (enum NeurD_pixel_format)views_fmt;
+#ifdef DXR_LEIA_NEURD_HAS_PIPELINE
+			// Pipeline: the model on the Neural Engine overlaps the render of the previous frame.
+			// Its own stream prop, set apart from the others: a NeurD without it refuses only this.
+			const int32_t want_pipe = g.k.pipeline ? 1 : 0;
+			if (s->sp_pipeline != want_pipe && g.stream_props && LEIA_NEURD_HAS(nd, set_stream_prop_1i)) {
+				const enum NeurD_status ps = NeurD_set_stream_prop_1i(nd, s->ns, NEURD_PROP_PIPELINE, want_pipe);
+				s->sp_pipeline = want_pipe; // asked once either way
+				if (ps == NEURD_SUCCESS) {
+					U_LOG_W("Leia conversion: stream %llu pipelined %s (NEURD_PROP_PIPELINE; NeurD pipelines its first "
+					        "stream only)",
+					        (unsigned long long)s->id, want_pipe ? "ON: views one frame late" : "off");
+				} else {
+					LIFT_WARN_ONCE("Leia conversion: NEURD_PROP_PIPELINE -> %s: this NeurD does not pipeline",
+					               status_str(ps));
+				}
+			}
+#endif
 			struct NeurD_mtl_targets tg = {};
 			tg.struct_size = (uint32_t)sizeof(tg);
 			tg.views = nv;

@@ -376,6 +376,13 @@ runtime side is the conversion host's macOS lane: global IOSurfaces sent by ID
 (displayxr-runtime, `conv_host_wire.h`). Against a runtime without it the provider stays on the
 CPU lane. `conv_leia_harness --iosurface` drives this lane in process.
 
+**`Pipeline`** (default `1`; `0` turns it off): on this lane, sets `NEURD_PROP_PIPELINE` on the stream (NeurD
+0.5.2+), so the model of frame N runs on the Neural Engine while the GPU renders frame N-1. Views
+and depth are one frame late; a seek or a pause over 250 ms converts the frame with its own depth.
+NeurD pipelines its first stream only. Takes effect when the provider loads (`conv set` + the
+conversion host restarting). Live in DXR Browser on an M1 Pro (1080p video, Leia display): 21–28
+fps unpipelined, 42 fps pipelined.
+
 | | Linux | macOS |
 |---|---|---|
 | Binary | `DisplayXR-LeiaConversion.so` (version script) | `DisplayXR-LeiaConversion.dylib`, arm64; one export `_xrtConversionPluginNegotiate` (`conversion_plugin_exports.exp`, `-exported_symbols_list`) |
@@ -419,7 +426,8 @@ CoreML, 1280x720 still, off-axis camera from the runtime's default viewpoints): 
 1024x576 R32F depth of the same inference.
 
 Same frame, 1920x1080 in, 3840x1080 views and 1024x576 depth (`conv_leia_harness`, 120 frames):
-CPU lane 51 ms median, IOSurface lane (`--iosurface`) 29–32 ms; views within 0.1/255 of the CPU
+CPU lane 51 ms median, IOSurface lane (`--iosurface`) 29–32 ms, pipelined (`--set Pipeline=1`)
+19.5 ms; views within 0.1/255 of the CPU
 lane's (PSNR 56 dB), depth within 0.13 of 255.
 
 **Not yet on macOS:** the CI lane. The `.pkg` is `installer/macos/build_pkg.sh`.

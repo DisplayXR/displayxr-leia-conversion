@@ -1739,6 +1739,7 @@ const struct xrt_component_setting_desc g_settings[] = {
     {"DepthGain", XRT_COMPONENT_SETTING_TYPE_FLOAT, "2.0", "0..10: depth (disparity) gain"},
     {"Dilate", XRT_COMPONENT_SETTING_TYPE_INT, "2", "0..16: depth-edge dilation"},
     {"OffAxis", XRT_COMPONENT_SETTING_TYPE_BOOL, "1", "0 = the dimensionless viewpoint pattern, 1 = the metric off-axis camera"},
+    {"Pipeline", XRT_COMPONENT_SETTING_TYPE_BOOL, "1", "on the GPU lane, depth of frame N is computed while frame N-1 renders: faster, views one frame late; 0 = off"},
     {"ReliefDepthM", XRT_COMPONENT_SETTING_TYPE_FLOAT, "0.08", "0.001..5 m: relief depth of an off-axis convert"},
     {"MetricReliefMaxM", XRT_COMPONENT_SETTING_TYPE_FLOAT, "0.3", "0.001..50 m: relief cap with the metric model"},
 };
