@@ -141,9 +141,10 @@ constexpr uint64_t kNeurDStereographerAutoConvVersion = NEURD_MAKE_VERSION(0, 4,
 //! user's choice, not the runtime's (David, 2026-11-08).
 constexpr uint64_t kNeurDOwnAutoConvVersion = NEURD_MAKE_VERSION(0, 4, 6);
 //! First NeurD whose NeurD_convert_stream_dx_ex returns the float depth (want_depth) on the CUDA /
-//! TensorRT backend too, not only on DirectML (NeurD NEURDW-141). Older CUDA runtimes answer
-//! UNAVAILABLE_OUTDATED_RUNTIME with the views, so the depth is asked for from here only.
-constexpr uint64_t kNeurDCudaFloatDepthVersion = NEURD_MAKE_VERSION(0, 5, 2);
+//! TensorRT and OpenVINO backends too, not only on DirectML (NeurD NEURDW-141, NEURDW-147). Older
+//! runtimes answer UNAVAILABLE_OUTDATED_RUNTIME with the views there, so the depth is asked for from
+//! here only.
+constexpr uint64_t kNeurDAllBackendsFloatDepthVersion = NEURD_MAKE_VERSION(0, 5, 2);
 //! ReliefDepthM default: relief thickness of RELATIVE depth on the off-axis
 //! path, metres. Matches the panel-calibrated legacy look (DepthGain 2: ~1 % of
 //! the width of disparity at the ends of the range, i.e. ~±3.5 cm of depth in
@@ -901,7 +902,7 @@ struct global
 	//! (caps reads them lock-free after it).
 	bool stream_props = false; //!< NeurD_set/get_stream_prop_1f/1i:
 	                           //!< per-stream convert props
-	bool float_depth = false;  //!< NeurD_convert_stream_dx_ex want_depth (DirectML; CUDA from NeurD 0.5.2)
+	bool float_depth = false;  //!< NeurD_convert_stream_dx_ex want_depth (DirectML; CUDA, OpenVINO from NeurD 0.5.2)
 	bool offaxis = false;      //!< NeurD_convert_stream_dx_ex OFFAXIS camera
 
 	//! Last-applied global NeurD properties (avoid a worker round-trip per prop per frame).
@@ -1737,19 +1738,23 @@ activation_worker()
 #endif
 #ifdef DXR_LEIA_NEURD_HAS_CONVERT_EX
 		// One call returns the views and (want_depth) the float depth of
-		// the same inference: on DirectML, and on CUDA / TensorRT from
-		// NeurD 0.5.2 (an R32_FLOAT texture on the input's device, as on
-		// DirectML). Elsewhere NeurD returns UNAVAILABLE_OUTDATED_RUNTIME
-		// with the views delivered, so the depth is not asked for there.
+		// the same inference: on DirectML, and on CUDA / TensorRT and
+		// OpenVINO from NeurD 0.5.2 (an R32_FLOAT texture on the input's
+		// device, as on DirectML). Older runtimes return
+		// UNAVAILABLE_OUTDATED_RUNTIME there with the views delivered, so
+		// the depth is not asked for. The metric off-axis camera takes its
+		// scale from that depth: without it the relief is the relative one.
 		g.offaxis = LEIA_NEURD_HAS(nd, convert_stream_dx_ex);
 		g.float_depth = g.offaxis && (be == NEURD_BACKEND_DIRECTML ||
-		                              (be == NEURD_BACKEND_CUDA && nd->version >= kNeurDCudaFloatDepthVersion));
+		                              ((be == NEURD_BACKEND_CUDA || be == NEURD_BACKEND_OPENVINO) &&
+		                               nd->version >= kNeurDAllBackendsFloatDepthVersion));
 #endif
 		const char *float_depth_str =
 		    g.float_depth ? (k0.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY ? "METRIC" : "relative")
 		    : !g.offaxis  ? "no (NeurD < 0.4.9)"
-		    : be == NEURD_BACKEND_CUDA ? "no (NeurD < 0.5.2 on CUDA)"
-		                               : "no (not on this backend)";
+		    : be == NEURD_BACKEND_CUDA     ? "no (NeurD < 0.5.2 on CUDA)"
+		    : be == NEURD_BACKEND_OPENVINO ? "no (NeurD < 0.5.2 on OpenVINO)"
+		                                   : "no (not on this backend)";
 		next = setup_nd_device_locked() ? (uint32_t)G_READY : (uint32_t)G_FAILED;
 		if (next == G_FAILED) {
 			note_failure(LEIA_LIFT_MODULE_LOAD_FAILED,
@@ -3007,7 +3012,8 @@ leia_lift_neurd_convert(struct leia_lift_neurd *l,
 			} else if (s->aux_depth) {
 				LIFT_WARN_ONCE(
 				    "Leia lift: aux depth requested but NeurD has no float depth (needs convert_stream_dx_ex "
-				    "on DirectML (NeurD >= 0.4.9) or CUDA (NeurD >= 0.5.2), SBS/N-view) — none will be returned");
+				    "on DirectML (NeurD >= 0.4.9) or CUDA / OpenVINO (NeurD >= 0.5.2), SBS/N-view) — none will be "
+				    "returned");
 			}
 #endif
 		}
