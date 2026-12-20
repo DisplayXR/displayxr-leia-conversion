@@ -365,7 +365,7 @@ Leia lift: NeurD READY — backend neurd-directml, interactive viewpoints availa
 | Feature | NeurD entry points (all `INTRODUCED_IN` 0.4.9) | Runtime side | Without it |
 |---|---|---|---|
 | Per-stream props | `NeurD_set/get_stream_prop_1f/1i` | — | process-global props (one stream's convergence / gain / auto-convergence leaks into the next) |
-| Depth export | `NeurD_convert_stream_dx_ex` with `want_depth` (views + depth of ONE call): DirectML, and CUDA / TensorRT from NeurD 0.5.2 | `XRT_DP_LIFT_HAS_AUX_DEPTH` + slot 33 `lift_get_depth` (`XRT_DP_D3D11_HAS_LIFT_DEPTH`) | caps `aux_outputs = 0`; slot left NULL |
+| Depth export | `NeurD_convert_stream_dx_ex` with `want_depth` (views + depth of ONE call): DirectML, and CUDA / TensorRT and OpenVINO from NeurD 0.5.2 | `XRT_DP_LIFT_HAS_AUX_DEPTH` + slot 33 `lift_get_depth` (`XRT_DP_D3D11_HAS_LIFT_DEPTH`) | caps `aux_outputs = 0`; slot left NULL |
 | Off-axis camera | `NeurD_convert_stream_dx_ex` with `camera = NEURD_CAMERA_MODEL_OFFAXIS` | `XRT_DP_LIFT_HAS_VIEWPOINT_POLICY` (rect size + rect-relative eyes); `XRT_DP_LIFT_HAS_APP_RIG` for rig sources | the dimensionless interactive convert |
 
 **Per-stream props.** When NeurD has them, inpaint type, auto-convergence, gain multiplier,
@@ -599,7 +599,7 @@ before; with neither set, nothing changes.
 | Env | Registry value | Default | Effect |
 |---|---|---|---|
 | `DXR_LEIA_LIFT` | — (env only) | on | `0` / `off` → caps `modes=0, state=0`; NeurD is never probed or loaded. |
-| `DXR_LEIA_LIFT_BACKEND` | `Backend` | `auto` | `auto` \| `directml` \| `cuda` \| `openvino`. First activation in the process wins (NeurD's forced backend is sticky). `auto` lets NeurD pick (TensorRT on NVIDIA, else DirectML; see *Backend*). The D3D11 path runs on DirectML and CUDA; float depth needs DirectML, or CUDA with NeurD 0.5.2 or later. On 0.3.x use `cuda` (see *NeurD 0.3.x*). |
+| `DXR_LEIA_LIFT_BACKEND` | `Backend` | `auto` | `auto` \| `directml` \| `cuda` \| `openvino`. First activation in the process wins (NeurD's forced backend is sticky). `auto` lets NeurD pick (TensorRT on NVIDIA, else DirectML; see *Backend*). The D3D11 path runs on DirectML and CUDA; float depth needs DirectML, or CUDA or OpenVINO with NeurD 0.5.2 or later (without it the metric off-axis camera falls back to the relative relief, `ReliefDepthM`). On 0.3.x use `cuda` (see *NeurD 0.3.x*). |
 | `DXR_LEIA_LIFT_SCALE` | `Scale` | unset (→ stream `input_scale`, else 720p) | Inference height bucket: `720` \| `1080` \| `1440` \| `none`. When set it overrides every stream's `input_scale`. NeurD's own default is 1440p; 720p is the fallback for latency. |
 | `DXR_LEIA_LIFT_VIEW_GAIN` | `ViewGain` | `1.0` | `G` in the eye → viewpoint mapping above, [0, 10]. Per stream. |
 | `DXR_LEIA_LIFT_Y_GAIN` | `YGain` | `1.0` | `Gy`: extra vertical look-around scale, [0, 10]. Only matters when the runtime sends y (axis mode XY / XYZ). Per stream. |
