@@ -140,6 +140,10 @@ constexpr uint64_t kNeurDStereographerAutoConvVersion = NEURD_MAKE_VERSION(0, 4,
 //! XRT_CONV_CAP_AUTO_CONVERGENCE and owns AUTO: which rule runs is the installed NeurD's, i.e. the
 //! user's choice, not the runtime's (David, 2026-11-08).
 constexpr uint64_t kNeurDOwnAutoConvVersion = NEURD_MAKE_VERSION(0, 4, 6);
+//! First NeurD whose NeurD_convert_stream_dx_ex returns the float depth (want_depth) on the CUDA /
+//! TensorRT backend too, not only on DirectML (NeurD NEURDW-141). Older CUDA runtimes answer
+//! UNAVAILABLE_OUTDATED_RUNTIME with the views, so the depth is asked for from here only.
+constexpr uint64_t kNeurDCudaFloatDepthVersion = NEURD_MAKE_VERSION(0, 5, 2);
 //! ReliefDepthM default: relief thickness of RELATIVE depth on the off-axis
 //! path, metres. Matches the panel-calibrated legacy look (DepthGain 2: ~1 % of
 //! the width of disparity at the ends of the range, i.e. ~±3.5 cm of depth in
@@ -897,7 +901,7 @@ struct global
 	//! (caps reads them lock-free after it).
 	bool stream_props = false; //!< NeurD_set/get_stream_prop_1f/1i:
 	                           //!< per-stream convert props
-	bool float_depth = false;  //!< NeurD_convert_stream_dx_ex want_depth (DirectML only)
+	bool float_depth = false;  //!< NeurD_convert_stream_dx_ex want_depth (DirectML; CUDA from NeurD 0.5.2)
 	bool offaxis = false;      //!< NeurD_convert_stream_dx_ex OFFAXIS camera
 
 	//! Last-applied global NeurD properties (avoid a worker round-trip per prop per frame).
@@ -1733,12 +1737,19 @@ activation_worker()
 #endif
 #ifdef DXR_LEIA_NEURD_HAS_CONVERT_EX
 		// One call returns the views and (want_depth) the float depth of
-		// the same inference; NeurD implements the depth on DirectML only
-		// (TensorRT / OpenVINO return UNAVAILABLE_OUTDATED_RUNTIME, views
-		// still delivered).
+		// the same inference: on DirectML, and on CUDA / TensorRT from
+		// NeurD 0.5.2 (an R32_FLOAT texture on the input's device, as on
+		// DirectML). Elsewhere NeurD returns UNAVAILABLE_OUTDATED_RUNTIME
+		// with the views delivered, so the depth is not asked for there.
 		g.offaxis = LEIA_NEURD_HAS(nd, convert_stream_dx_ex);
-		g.float_depth = g.offaxis && be == NEURD_BACKEND_DIRECTML;
+		g.float_depth = g.offaxis && (be == NEURD_BACKEND_DIRECTML ||
+		                              (be == NEURD_BACKEND_CUDA && nd->version >= kNeurDCudaFloatDepthVersion));
 #endif
+		const char *float_depth_str =
+		    g.float_depth ? (k0.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY ? "METRIC" : "relative")
+		    : !g.offaxis  ? "no (NeurD < 0.4.9)"
+		    : be == NEURD_BACKEND_CUDA ? "no (NeurD < 0.5.2 on CUDA)"
+		                               : "no (not on this backend)";
 		next = setup_nd_device_locked() ? (uint32_t)G_READY : (uint32_t)G_FAILED;
 		if (next == G_FAILED) {
 			note_failure(LEIA_LIFT_MODULE_LOAD_FAILED,
@@ -1749,9 +1760,7 @@ activation_worker()
 			    "Leia lift: NeurD READY — backend %s, interactive viewpoints %s, per-stream props %s, "
 			    "float depth %s, off-axis camera %s, NeurD auto-convergence %s",
 			    g.backend_name, g.interactive_unavailable ? "UNAVAILABLE (NeurD < 0.4.5)" : "available",
-			    g.stream_props ? "yes" : "no (NeurD < 0.4.9: global props)",
-			    g.float_depth ? (k0.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY ? "METRIC" : "relative")
-			                  : "no (NeurD < 0.4.9 or not DirectML)",
+			    g.stream_props ? "yes" : "no (NeurD < 0.4.9: global props)", float_depth_str,
 			    g.offaxis ? (k0.offaxis ? "available" : "available, OFF (OffAxis=0)")
 			              : "no (NeurD < 0.4.9)",
 			    autoconv_rule_str(nd->version));
@@ -2997,8 +3006,8 @@ leia_lift_neurd_convert(struct leia_lift_neurd *l,
 				        s->aux_depth ? "aux depth requested" : "metric off-axis scale");
 			} else if (s->aux_depth) {
 				LIFT_WARN_ONCE(
-				    "Leia lift: aux depth requested but NeurD has no float depth (needs >= 0.4.9 "
-				    "convert_stream_dx_ex, DirectML, SBS/N-view) — none will be returned");
+				    "Leia lift: aux depth requested but NeurD has no float depth (needs convert_stream_dx_ex "
+				    "on DirectML (NeurD >= 0.4.9) or CUDA (NeurD >= 0.5.2), SBS/N-view) — none will be returned");
 			}
 #endif
 		}
