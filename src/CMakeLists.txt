@@ -248,7 +248,7 @@ if(NOT WIN32)
             COMMAND conv_leia_harness --provider $<TARGET_FILE:DisplayXR-LeiaConversion>
                     --list-settings)
         set_tests_properties(test_conv_leia_posix_settings PROPERTIES
-            PASS_REGULAR_EXPRESSION "settings: 18 declared")
+            PASS_REGULAR_EXPRESSION "settings: 19 declared")
         # The function-table guard (neurd_table_has): a fake 0.5.0 libNeurD.so whose
         # table ends right before a PROT_NONE page. The provider must reach READY
         # without reading past the table and take convert_stream_cpu_ex ONLY when
