@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # DisplayXR Leia conversion provider (runtime ADR-053):
-#   Windows       DisplayXR-LeiaConversion.dll  (D3D11 transport)
-#   desktop Linux DisplayXR-LeiaConversion.so   (CPU transport)
+#   Windows       DisplayXR-LeiaConversion.dll   (D3D11 transport)
+#   desktop Linux DisplayXR-LeiaConversion.so    (CPU transport)
+#   macOS         DisplayXR-LeiaConversion.dylib (CPU transport)
 # over Leia's NeurD module. NeurD itself (its runtime, licence check and models)
 # is an EXTERNAL prerequisite the provider finds at run time; this repo never
 # builds, links, ships or downloads it.
@@ -30,21 +31,32 @@ set(DXR_CONV_LINUX_DESKTOP FALSE)
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set(DXR_CONV_LINUX_DESKTOP TRUE)
 endif()
+# macOS: the POSIX arm (CPU transport) as a .dylib, over NeurD's macOS runtime
+# (CoreML / OpenVINO, Metal renderer).
+set(DXR_CONV_MACOS FALSE)
+if(APPLE AND NOT IOS)
+    set(DXR_CONV_MACOS TRUE)
+endif()
+# The POSIX arm: desktop Linux and macOS.
+set(DXR_CONV_POSIX FALSE)
+if(DXR_CONV_LINUX_DESKTOP OR DXR_CONV_MACOS)
+    set(DXR_CONV_POSIX TRUE)
+endif()
 
-# The provider builds on Windows and desktop Linux. Everywhere else (macOS, a
+# The provider builds on Windows, desktop Linux and macOS. Everywhere else (a
 # box without the runtime's build dependencies) only the pure layers and their
 # tests build: the policy, the CPU pixel moves, the viewpoint and depth
 # helpers. None of them needs the runtime or the NeurD headers.
 set(_dxr_conv_pure_default OFF)
-if(NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP)
+if(NOT WIN32 AND NOT DXR_CONV_POSIX)
     set(_dxr_conv_pure_default ON)
 endif()
 option(DXR_CONV_PURE_TESTS_ONLY
     "Build only the pure layers and their tests: no runtime fetch, no provider binary"
     ${_dxr_conv_pure_default})
-if(NOT DXR_CONV_PURE_TESTS_ONLY AND NOT WIN32 AND NOT DXR_CONV_LINUX_DESKTOP)
+if(NOT DXR_CONV_PURE_TESTS_ONLY AND NOT WIN32 AND NOT DXR_CONV_POSIX)
     message(FATAL_ERROR
-        "The Leia conversion provider builds on Windows and desktop Linux only. "
+        "The Leia conversion provider builds on Windows, desktop Linux and macOS only. "
         "Configure with -DDXR_CONV_PURE_TESTS_ONLY=ON for the pure tests.")
 endif()
 
@@ -82,8 +94,9 @@ endif()
 #
 # The provider consumes the runtime's conversion ABI header
 # (xrt/xrt_conversion_plugin.h, API 1) and its aux logging. On Windows it links
-# the runtime DLL's import library (ADR-019); on Linux aux_util / aux_os are
-# linked statically and kept local by the version script.
+# the runtime DLL's import library (ADR-019); on Linux and macOS aux_util /
+# aux_os are linked statically and kept local (Linux: the version script;
+# macOS: the exported-symbols list).
 #
 # Two modes, as in the vendor template and the Leia display plug-in:
 #   - DXR_RUNTIME_SOURCE_DIR = a local displayxr-runtime checkout;
@@ -103,7 +116,8 @@ set(DXR_RUNTIME_GIT_TAG "v2.66.8" CACHE STRING
 # The oldest runtime that can host the provider at all: the first with the
 # conversion-provider ABI. Informational on Windows (an older runtime ignores
 # the ConversionProviders row; the installer says so and installs anyway) and
-# the .deb's `Depends: displayxr-runtime (>= ...)`.
+# the .deb's `Depends: displayxr-runtime (>= ...)`. macOS: the first runtime whose
+# .pkg hosts conversion providers is newer, but the ABI is the same.
 set(DXR_CONV_MIN_RUNTIME_VERSION "2.41.0" CACHE STRING
     "First runtime release with the conversion-provider ABI (API 1)")
 
@@ -122,6 +136,35 @@ if(NOT DXR_CONV_PURE_TESTS_ONLY)
                 XRT_BUILD_DRIVER_EUROC)
             set(${_dxr_off} OFF CACHE BOOL "headless Linux default (leia-conversion)")
         endforeach()
+    elseif(DXR_CONV_MACOS)
+        # The same headless set on macOS: this build needs the runtime's headers
+        # and aux libraries, never its service, compositor or window system.
+        foreach(_dxr_off
+                XRT_FEATURE_SERVICE
+                XRT_BUILD_DRIVER_QWERTY
+                XRT_FEATURE_DEBUG_GUI
+                XRT_FEATURE_WINDOW_PEEK
+                XRT_HAVE_SDL2
+                XRT_HAVE_OPENCV
+                XRT_HAVE_LIBUSB
+                XRT_BUILD_DRIVER_EUROC)
+            set(${_dxr_off} OFF CACHE BOOL "headless macOS default (leia-conversion)")
+        endforeach()
+        # The runtime's bundled cJSON, linked statically and kept local by the
+        # exported-symbols list: a Homebrew libcjson (often x86_64 under /usr/local)
+        # would make the provider depend on whatever the Mac has.
+        set(XRT_HAVE_SYSTEM_CJSON OFF CACHE BOOL "bundled cJSON on macOS (leia-conversion)")
+        # The runtime's configure requires glslangValidator (cmake/SPIR-V.cmake), but
+        # this build compiles none of its shaders: only xrt-interfaces, aux_util and
+        # aux_os. Without one installed, a stand-in satisfies the check; a target that
+        # would run it fails loudly instead of producing a wrong header.
+        find_program(GLSLANGVALIDATOR_COMMAND glslangValidator)
+        if(NOT GLSLANGVALIDATOR_COMMAND)
+            set(GLSLANGVALIDATOR_COMMAND /usr/bin/false CACHE FILEPATH
+                "stand-in: the provider build compiles no runtime shader" FORCE)
+            message(STATUS "glslangValidator not found: the runtime's shader step is stubbed "
+                           "(the provider builds only the runtime's headers and aux libraries)")
+        endif()
     endif()
 
     if(DXR_RUNTIME_SOURCE_DIR)
