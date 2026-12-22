@@ -49,9 +49,9 @@ this repo's work.
 | `src/leia_conv_plugin.cpp` | negotiate, the v1 iface, `describe_settings` (both OSes; `LEIA_CONV_CPU_TRANSPORT` selects the Linux arm) |
 | `src/leia_lift_neurd.{h,cpp}` | Windows NeurD module: discovery, load, licence, streams, the cross-device bridge, convert |
 | `src/leia_conv_d3d11.{h,cpp}` | Windows: the provider's device, image import, sync, output blit |
-| `src/leia_conv_neurd_posix.cpp`, `leia_conv_neurd_cpu.h`, `leia_conv_cpu.{h,c}` | Linux NeurD module + CPU transport |
+| `src/leia_conv_neurd_posix.cpp`, `leia_conv_neurd_cpu.h`, `leia_conv_cpu.{h,c}` | Linux + macOS NeurD module + CPU transport |
 | `src/leia_lift_viewpoint.{h,c}`, `leia_lift_depth.{h,c}`, `leia_conv_policy.{h,c}` | pure, host-tested everywhere |
-| `src/leia_neurd_sig.{h,c}`, `leia_neurd_sig_win.c` | NeurD's signature, checked before load: the policy, the Linux manifest check, Authenticode |
+| `src/leia_neurd_sig.{h,c}`, `leia_neurd_sig_win.c`, `leia_neurd_sig_mac.c` | NeurD's signature, checked before load: the policy, the Linux manifest check, Authenticode, Apple code signing |
 | `third_party/monocypher/` | vendored Monocypher 4.0.2 (Ed25519 + SHA-512 for the Linux check); `scripts/vendor-monocypher.sh` |
 | `src/tests/` | pure tests; `test_conv_leia_provider.cpp` + fake `NeurD.dll` modules (Windows); `conv_leia_harness.c` + `fake_neurd.c` (Linux) |
 | `installer/` | NSIS installer, allowlist generator, the Restart Manager helper |
@@ -83,6 +83,7 @@ this repo's work.
 ./scripts/build-linux.sh                        # Linux: provider + checks + ctest (build/src)
 ./scripts/package_deb.sh                        # Linux .deb
 ./scripts/test_deb_handover.sh dist/*.deb       # root, throwaway container only
+./scripts/build-macos.sh                        # macOS: provider (.dylib) + checks + ctest; no package yet
 ```
 ```bat
 scripts\build-windows.bat all
@@ -92,7 +93,7 @@ Run only this repo's tests: `ctest --test-dir build/src`. With a fetched runtime
 the runtime's own tests land in the same tree; they are not ours and some fail outside the
 runtime's CI.
 
-A Mac can run the pure tests, `makensis` over the `.nsi` with stub payload files (it compiles the
+A Mac builds and tests the POSIX arm natively (`build-macos.sh`), runs the pure tests, `makensis` over the `.nsi` with stub payload files (it compiles the
 script; it cannot run the result), and the Linux lane in a container. It cannot build or run the
 Windows provider.
 
