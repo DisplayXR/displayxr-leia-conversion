@@ -178,6 +178,17 @@ leia_conv_convergence(uint32_t mode, float value, uint32_t depth_kind, float *ou
 uint32_t
 leia_conv_depth_kind(uint32_t units, uint32_t encoding);
 
+/*!
+ * Whether a params.strength of @p now is worth a log line after @p logged
+ * (the last value logged for the stream; <= 0 or non-finite = none yet): a
+ * first value, or a change of more than 1 % of the last one (a non-finite
+ * @p now never logs). Keeps the
+ * strength log to one line per change, never one per frame
+ * (leia-conversion#66).
+ */
+bool
+leia_conv_strength_changed(float logged, float now);
+
 #ifdef __cplusplus
 }
 #endif

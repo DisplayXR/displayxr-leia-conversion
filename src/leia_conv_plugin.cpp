@@ -205,6 +205,8 @@ struct conv_stream
 	bool want_depth;       //!< VIEWS: aux depth requested and available
 	uint32_t depth_kind;   //!< XRT_CONV_DEPTH_* of the last depth returned (0 = none yet)
 	uint64_t frames;
+	float logged_strength;  //!< params.strength last logged (0 = none yet), leia-conversion#66
+	uint32_t strength_logs; //!< strength lines logged
 };
 
 //! Everything [C] slots answer from (guarded by leia_conv::mtx).
@@ -495,6 +497,15 @@ fill_cap(const struct snapshot &s, uint32_t index, struct xrt_conv_capability *c
 		if (views_own_autoconv(s)) {
 			c->flags |= XRT_CONV_CAP_AUTO_CONVERGENCE;
 		}
+#ifdef XRT_CONVERSION_PLUGIN_HAS_OWN_METRIC_BUDGET
+		// The module applies its own amount: 1 = its calibrated budget, and
+		// with the metric model the off-axis path derives the relief from the
+		// scene's metres itself. So the runtime passes the app's strength as
+		// is, instead of its natural / default, which holds the scene's range
+		// already and was applied a second time (leia-conversion#66). A
+		// runtime that predates the bit ignores it.
+		c->flags |= XRT_CONV_CAP_OWN_METRIC_BUDGET;
+#endif
 		c->outputs = XRT_CONV_OUT_VIEWS;
 		if (views_have_depth(s)) {
 			c->outputs |= XRT_CONV_OUT_DEPTH;
@@ -625,6 +636,44 @@ refresh_status(leia_conv *d)
 	std::lock_guard<std::mutex> g(d->mtx);
 	d->snap.status = st;
 	d->snap.activated = true;
+}
+
+/*!
+ * One INFO line per change (> 1 %) of the strength the runtime hands a stream,
+ * with the depth model it applies to: for METRIC depth a runtime that does not
+ * honour XRT_CONV_CAP_OWN_METRIC_BUDGET sends its budget rule's natural /
+ * default, which already holds the scene's range, and the metric relief
+ * multiplies by it again (leia-conversion#66). Never per frame.
+ */
+void
+note_strength(leia_conv *d, uint64_t handle, uint32_t cap_id, float received, float used)
+{
+	bool metric = false;
+	uint32_t n = 0;
+	{
+		std::lock_guard<std::mutex> g(d->mtx);
+		metric = metric_depth(d->snap);
+		for (auto &it : d->streams) {
+			if (it.handle == handle) {
+				if (!leia_conv_strength_changed(it.logged_strength, used)) {
+					return;
+				}
+				it.logged_strength = used;
+				n = ++it.strength_logs;
+			}
+		}
+	}
+	if (n == 0) {
+		return; // stream gone
+	}
+#ifdef XRT_CONVERSION_PLUGIN_HAS_OWN_METRIC_BUDGET
+	const char *own = "declared";
+#else
+	const char *own = "not declared (old runtime header)";
+#endif
+	U_LOG_I("Leia conversion: stream %llu cap %u strength = %.3f (received %.3f), depth model %s, "
+	        "OWN_METRIC_BUDGET %s (change %u)",
+	        (unsigned long long)handle, cap_id, used, received, metric ? "metric" : "relative", own, n);
 }
 
 bool
@@ -1198,6 +1247,7 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 	leia_conv_convergence(pa.convergence_mode, pa.convergence, s.depth_kind, &lp.convergence,
 	                      &lp.convergence_metric_m);
 	lp.strength = (pa.strength > 0.0f && std::isfinite(pa.strength)) ? pa.strength : 1.0f;
+	note_strength(d, stream, s.cap_id, pa.strength, lp.strength);
 	lp.inpaint = (pa.frame_flags & XRT_CONV_FRAME_INPAINT) != 0 ? 1u : 0u;
 	lp.view_count = 2;
 	lp.has_policy = true;
@@ -1390,6 +1440,7 @@ lc_stream_convert(struct xrt_conversion_plugin_instance *inst,
 		leia_conv_convergence(pa.convergence_mode, pa.convergence, s.depth_kind, &lp.convergence,
 		                      &lp.convergence_metric_m);
 		lp.strength = (pa.strength > 0.0f && std::isfinite(pa.strength)) ? pa.strength : 1.0f;
+		note_strength(d, stream, s.cap_id, pa.strength, lp.strength);
 		lp.inpaint = (pa.frame_flags & XRT_CONV_FRAME_INPAINT) != 0 ? 1u : 0u;
 		lp.view_count = 2;
 		lp.has_policy = true;
