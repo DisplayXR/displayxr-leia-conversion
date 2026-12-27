@@ -251,6 +251,18 @@ leia_conv_depth_kind(uint32_t units, uint32_t encoding)
 }
 
 bool
+leia_conv_strength_changed(float logged, float now)
+{
+	if (!(logged > 0.0f) || !isfinite(logged)) {
+		return true; // nothing logged yet
+	}
+	if (!isfinite(now)) {
+		return false; // never one line per frame
+	}
+	return fabsf(now - logged) > 0.01f * logged;
+}
+
+bool
 leia_conv_installed_usable(const struct leia_conv_module_view *in)
 {
 	if (in == NULL || !in->enabled) {

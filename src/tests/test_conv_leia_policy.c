@@ -251,6 +251,21 @@ test_depth_kind(void)
 	CHECK(leia_conv_depth_kind(0u, 0u) == LEIA_CONV_DEPTH_AFFINE);
 }
 
+static void
+test_strength_changed(void)
+{
+	// First value always logs; then only a change of more than 1 %.
+	CHECK(leia_conv_strength_changed(0.0f, 1.0f));
+	CHECK(leia_conv_strength_changed(NAN, 1.0f));
+	CHECK(!leia_conv_strength_changed(1.0f, 1.0f));
+	CHECK(!leia_conv_strength_changed(1.0f, 1.009f));
+	CHECK(!leia_conv_strength_changed(2.0f, 1.985f));
+	CHECK(leia_conv_strength_changed(1.0f, 1.02f));
+	CHECK(leia_conv_strength_changed(2.0f, 0.926f)); // indoor -> outdoor scene, metric
+	CHECK(leia_conv_strength_changed(1.0f, 0.5f));
+	CHECK(!leia_conv_strength_changed(1.0f, NAN)); // never one line per frame
+}
+
 int
 main(void)
 {
@@ -260,6 +275,7 @@ main(void)
 	test_extents();
 	test_convergence();
 	test_depth_kind();
+	test_strength_changed();
 	printf("test_conv_leia_policy: %d checks, %d failed\n", g_checks, g_fail);
 	return g_fail == 0 ? 0 : 1;
 }
