@@ -111,7 +111,8 @@ and after it. `evict` is a no-op (NeurD is never de-initialised: a reload re-run
 The provider verifies the module's file **before it loads it**, then loads that same file. The
 module also checks itself during its initialisation, but a modified copy can drop that check; once
 the file the provider maps is verified, the module's own checks of its plug-ins can be trusted
-again. Code: `src/leia_neurd_sig.{h,c}` (policy, Linux), `src/leia_neurd_sig_win.c` (Windows).
+again. Code: `src/leia_neurd_sig.{h,c}` (policy, Linux), `src/leia_neurd_sig_win.c` (Windows),
+`src/leia_neurd_sig_mac.c` (macOS).
 
 **Windows.** Authenticode, offline (`WinVerifyTrust`, no revocation fetch). `NeurD.dll` is opened
 without write or delete sharing, checked through that handle, and the handle's final path is
@@ -120,6 +121,17 @@ organisation must be `Leia, Inc.` and an issuing CA's public key must match a pi
 `kLeiaIssuerPins` (DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1 today). Every Windows
 release of the module since 0.4.0 is signed this way, and the provider refuses anything older than
 0.4.6 by default, so the check is **enforced** in `auto`.
+
+**macOS.** The module's `.pkg` carries no manifest: every Mach-O in it is signed with Leia's
+Developer ID Application certificate (team `U94X68N2MW`, `LEIA_NEURD_MAC_TEAM_ID`) under the
+hardened runtime and notarised. The provider resolves the path and checks the static code
+signature with Security.framework, strictly, every architecture, without network access, against
+the requirement `anchor apple generic and certificate leaf[subject.OU] = "U94X68N2MW"`. Another
+developer's valid signature, the linker's ad-hoc signature or an Apple platform binary fails it
+(`signed, but not by Leia's certificate`); an edited byte fails the page hashes. As on Linux, the
+library and every directory up to `/` must also be root-only, which keeps the checked file the
+loaded one and covers its `@loader_path` neighbours. The first macOS release (0.5.2) is signed,
+so the check is **enforced** in `auto`, as on Windows.
 
 **Linux.** The module's packages carry `SIGNATURES` next to `libNeurD.so`, one
 `<sha512-hex>  <file name>` line per signed file (as `sha512sum` writes it), and `SIGNATURES.sig`,
@@ -326,7 +338,7 @@ device itself (GPU, NPU, CPU); `NEURD_OV_DEVICE` in the hosting process's
 environment overrides it. The GPU needs the Intel compute runtime (OpenCL), the
 NPU the Level Zero NPU driver; without them OpenVINO runs on the CPU.
 
-**Testing without the panel.** `conv_leia_harness` loads the `.so` through its
+**Testing without the panel.** `conv_leia_harness` loads the `.so` (macOS: `.dylib`) through its
 export with a fake host and converts a still image file:
 
 ```bash
@@ -342,3 +354,28 @@ rect-relative or panel viewpoints, `--depth d.f32` requests the aux depth. Witho
 `--expect absent` / `--enable 0 --expect disabled` check the gates (CI runs both), and
 `--neurd-path build/src/fake_neurd/<short|short_sized|full|full_sized>/libNeurD.so
 --expect ready` the table guard, and `--list-settings` prints what `describe_settings` declares.
+
+## macOS (`DisplayXR-LeiaConversion.dylib`, CPU transport)
+
+The Linux arm's source builds unchanged on macOS (`scripts/build-macos.sh`, CI
+`build-macos.yml`): the same `leia_conv_neurd_posix.cpp`, the same CPU transport, the same
+capability (VIEWS_MONO, plus the aux depth of the same inference with `cpu_ex` on OpenVINO). What
+differs:
+
+| | Linux | macOS |
+|---|---|---|
+| Binary | `DisplayXR-LeiaConversion.so`, version script | `DisplayXR-LeiaConversion.dylib`, one-symbol export list; links only the system (the runtime's aux is static, and the build hides Homebrew's cJSON so the bundled one is used) |
+| NeurD | `libNeurD.so`, `/opt/immersity/neurd-runtime` | `libNeurD.dylib`, `/Library/Application Support/Immersity/NeurD-Runtime` (the `NeurD-Runtime-*-macos-arm64.pkg`, first release 0.5.2, OpenVINO backend) |
+| Finding NeurD | `NeurDPath`, package dir, `NEURD_PATH`, `LD_LIBRARY_PATH`, `${XDG_DATA_HOME:-~/.local/share}/LeiaInc/NeurD-Runtime` | `NeurDPath`, package dir, `NEURD_PATH`, `DYLD_LIBRARY_PATH`, `~/Library/Application Support/LeiaInc/NeurD-Runtime` |
+| Signature | `SIGNATURES` manifest (Ed25519); enforced from 0.5.2 | Apple code signing, Leia's Developer ID; always enforced in `auto` |
+| Table size | `NeurD_get_table_size`, else the ELF symbol size | `NeurD_get_table_size` (every macOS release exports it); Mach-O has no symbol size |
+| GPU lane | `NeurD_convert_stream_vk_ex` (OPAQUE_FD) | none: the runtime's macOS GPU memory is IOSURFACE, which NeurD has no entry point for. The runtime copies to host memory for the CPU lane |
+
+The runtime hosts the provider in `displayxr-conversion-host` on macOS as on Linux and feeds it
+host memory. The `leia` edition of NeurD runs only with a Leia display attached: without one,
+`NeurD_init` refuses the licence and the provider reports `UNLICENSED`, so the runtime falls
+through to its next provider.
+
+**Not done yet:** a signed and notarised `.pkg` (the `.dylib` in
+`/Library/Application Support/DisplayXR/lib/displayxr/plugins` plus a discovery manifest), its
+release wiring, and a GPU lane.

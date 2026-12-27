@@ -25,6 +25,11 @@
  *    must be owned by root and not group- or world-writable. Otherwise a
  *    signed library copied into a user-writable directory would pass, and its
  *    unsigned neighbours (loaded through $ORIGIN) would come along unchecked.
+ *  - macOS (leia_sig_check_mac): Apple code signing. The library must
+ *    satisfy "anchor apple generic and certificate leaf[subject.OU] =
+ *    LEIA_NEURD_MAC_TEAM_ID" (Leia's Developer ID), validated strictly and
+ *    offline, and sit in a root-only directory (leia_sig_location_ok, as on
+ *    Linux). The macOS package carries no SIGNATURES manifest.
  *  - Windows (leia_sig_check_win): Authenticode, verified offline with
  *    WinVerifyTrust through a handle the caller then loads from; the leaf's
  *    organisation must be "Leia, Inc." and an issuing CA's public key must be
@@ -36,6 +41,9 @@
  *  - Windows: always enforce. Every NeurD release for Windows since 0.4.0 is
  *    Authenticode-signed, and the provider refuses NeurD older than 0.4.6 by
  *    default anyway.
+ *  - macOS: always enforce (the `windows` argument of leia_sig_decide: "every
+ *    release is signed"). The first macOS NeurD release, 0.5.2, is signed and
+ *    notarised.
  *  - Linux: enforce when the candidate carries a manifest (either file), or
  *    when its version is at or above LEIA_NEURD_MIN_SIGNED_VERSION_LINUX, or
  *    when that constant is set and the candidate's version cannot be trusted.
@@ -99,7 +107,7 @@ enum leia_sig_status
 	LEIA_SIG_BAD_SIGNATURE,    //!< a manifest without its signature (or the reverse), or not signed by a listed key
 	LEIA_SIG_NOT_LISTED,       //!< the manifest is Leia's but does not list this file
 	LEIA_SIG_MODIFIED,         //!< listed, but its hash differs: modified after signing
-	LEIA_SIG_OTHER_SIGNER,     //!< Windows: validly signed, but not by Leia's pinned certificate
+	LEIA_SIG_OTHER_SIGNER,     //!< Windows / macOS: validly signed, but not by Leia's certificate
 	LEIA_SIG_UNSAFE_LOCATION,  //!< Linux: the file or a parent directory is not root-only
 	LEIA_SIG_IO_ERROR,         //!< the file could not be opened or read
 };
@@ -125,7 +133,7 @@ leia_sig_status_str(enum leia_sig_status status);
  * The policy for one candidate.
  *
  * @param mode               the SignatureCheck setting
- * @param windows            the Windows rule (auto = enforce)
+ * @param windows            the Windows rule (auto = enforce); macOS uses it too
  * @param has_manifest       Linux: SIGNATURES or SIGNATURES.sig exists next to it
  * @param version_trusted    @p version came from a root-owned VERSION.txt
  * @param version            LEIA_SIG_VERSION packing; ignored when not trusted
@@ -147,6 +155,24 @@ leia_sig_admit(enum leia_sig_policy policy, enum leia_sig_status status)
 {
 	return status == LEIA_SIG_OK || policy == LEIA_SIG_POLICY_AUDIT;
 }
+
+#ifdef __APPLE__
+
+//! The Apple team identifier of Leia's Developer ID Application certificate.
+#define LEIA_NEURD_MAC_TEAM_ID "U94X68N2MW"
+
+/*!
+ * Code-signature check of @p path (a resolved path; the caller loads that path):
+ * strict, offline, against "anchor apple generic and certificate
+ * leaf[subject.OU] = @p team_id". Does NOT check the directory: the caller
+ * also requires leia_sig_location_ok. @p signer receives the signature's team
+ * identifier ("ad-hoc" for an ad-hoc signature, "" when unsigned or unknown).
+ * @p os_status receives Security.framework's OSStatus (may be NULL).
+ */
+enum leia_sig_status
+leia_sig_check_mac(const char *path, const char *team_id, char *signer, size_t signer_cap, int32_t *os_status);
+
+#endif
 
 #ifndef _WIN32
 
