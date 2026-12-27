@@ -1,4 +1,4 @@
-# Leia conversion provider (`DisplayXR-LeiaConversion.dll`)
+# Leia conversion provider (`DisplayXR-LeiaConversion.dll` / `.so` / `.dylib`)
 
 The Leia **conversion provider** serves the runtime's 2D→3D conversion tasks — depth from an
 image or a video, and a stereo pair from one image — through Leia's NeurD module. It is a
@@ -11,7 +11,7 @@ Leia SR plug-in predates that change.
 **NeurD itself is an external prerequisite.** The NeurD runtime (a Leia media_sdk product: its
 library, its licence check, its models) has its own installer. This repo builds against NeurD's
 public headers only, never ships or downloads NeurD, and the provider finds an installed NeurD at
-run time ([Readiness](#readiness-and-the-version-gate), [Desktop Linux](#desktop-linux-displayxr-leiaconversionso-cpu-transport)).
+run time ([Readiness](#readiness-and-the-version-gate), [Desktop Linux](#desktop-linux-displayxr-leiaconversionso-cpu-transport), [macOS](#macos-displayxr-leiaconversiondylib-cpu-transport)).
 Without it the provider loads, reports `ABSENT`, and the runtime uses its next provider.
 
 Contract (runtime repo): header `src/xrt/include/xrt/xrt_conversion_plugin.h` (ABI 1, runtime
@@ -23,9 +23,9 @@ vendor onboarding guide §9.
 
 | | |
 |---|---|
-| Binary | `DisplayXR-LeiaConversion.dll` / `.so` |
+| Binary | `DisplayXR-LeiaConversion.dll` / `.so` / `.dylib` |
 | Export | `xrtConversionPluginNegotiate` (the only one; CI asserts it) |
-| Registration | Windows: `HKLM\Software\DisplayXR\ConversionProviders\leia-conversion`; Linux: `050-leia-conversion-conversion-provider.json` |
+| Registration | Windows: `HKLM\Software\DisplayXR\ConversionProviders\leia-conversion`; Linux and macOS: `050-leia-conversion-conversion-provider.json` |
 | Loaded by | the runtime's conversion host (`displayxr-conversion-host`), only |
 | Needs LeiaSR | **never**: no SR SDK import, no weaver, no SR session, no link to any display processor |
 | Needs NeurD | at run time only, found on the box; never at build or link time |
@@ -111,7 +111,7 @@ and after it. `evict` is a no-op (NeurD is never de-initialised: a reload re-run
 The provider verifies the module's file **before it loads it**, then loads that same file. The
 module also checks itself during its initialisation, but a modified copy can drop that check; once
 the file the provider maps is verified, the module's own checks of its plug-ins can be trusted
-again. Code: `src/leia_neurd_sig.{h,c}` (policy, Linux), `src/leia_neurd_sig_win.c` (Windows).
+again. Code: `src/leia_neurd_sig.{h,c}` (policy, Linux, macOS), `src/leia_neurd_sig_win.c` (Windows).
 
 **Windows.** Authenticode, offline (`WinVerifyTrust`, no revocation fetch). `NeurD.dll` is opened
 without write or delete sharing, checked through that handle, and the handle's final path is
@@ -154,6 +154,20 @@ downgrade it to audit, and neither does a `VERSION.txt` edited in a user-writabl
 `.deb`'s dpkg record was the other candidate; it was not used because it describes the package's
 directory only, not a library found through `NeurDPath`, `NEURD_PATH` or `LD_LIBRARY_PATH`, and
 does not exist for an unpacked runtime.
+
+**macOS.** No module release for macOS is signed yet: the NeurD `.pkg` carries no `SIGNATURES`
+and the library is not code-signed by Leia. A version threshold cannot decide, so `auto` uses
+`leia_sig_decide_macos`:
+
+| Candidate | Policy |
+|---|---|
+| carries `SIGNATURES` or `SIGNATURES.sig` (either one) | **enforce** (the Linux manifest check) |
+| unsigned, the library and every directory up to `/` root-only (the `.pkg`'s `/Library/Application Support/Immersity/NeurD-Runtime`) | **audit**: one WARN, then load |
+| unsigned anywhere else (`NeurDPath`, `NEURD_PATH`, `DYLD_LIBRARY_PATH`, the per-user root, a build tree) | **enforce**: refused |
+
+Only root can have put a library in the `.pkg`'s directory, so that is what auto trusts until
+macOS releases are signed; development builds use `SignatureCheck=audit`. When they are signed
+(Developer ID code signing, or the same manifest as Linux), this becomes an enforced check.
 
 A refused file is never loaded. One WARN names its path and the reason (not signed, edited
 manifest, another key, not listed, modified, not in a root-owned directory), and the state reports
@@ -243,6 +257,9 @@ scripts\build-windows.bat all
 scripts\build-windows.bat test
 ```
 
+Linux: `./scripts/build-linux.sh`; macOS: `./scripts/build-macos.sh` (both build, check the
+single export and run ctest).
+
 | Test | What it pins |
 |---|---|
 | `test_lift_viewpoint`, `test_lift_depth`, `test_conv_leia_cpu` | viewpoint mapping, depth metadata + the off-axis camera, the CPU transport's pixel moves. Pure C, every lane |
@@ -317,7 +334,7 @@ shipped the same two files ([installer.md](installer.md#linux-the-deb)).
 
 **Settings** (`<id>.settings.json` / the manifest `settings` object /
 `DXR_CONV_LEIA_CONVERSION_<KEY>`): `Enable`, `NeurDPath`, `SignatureCheck`, `Backend`
-(`auto` / `openvino` / `cuda`), `Scale` (default **1080p** here: NeurD renders the
+(`auto` / `openvino` / `cuda`; `coreml` on macOS), `Scale` (default **1080p** here: NeurD renders the
 views at the autoscaled size, and a smaller frame costs a CPU resample back up),
 `DepthGain`, `Dilate`, `ConvGain`, `MinVersion`, `VideoModel`, and the Windows
 module's look-around knobs `ViewGain`, `YGain`, `ZGain`, `OffAxis`, `ReliefDepthM`,
@@ -342,3 +359,57 @@ rect-relative or panel viewpoints, `--depth d.f32` requests the aux depth. Witho
 `--expect absent` / `--enable 0 --expect disabled` check the gates (CI runs both), and
 `--neurd-path build/src/fake_neurd/<short|short_sized|full|full_sized>/libNeurD.so
 --expect ready` the table guard, and `--list-settings` prints what `describe_settings` declares.
+
+## macOS (`DisplayXR-LeiaConversion.dylib`, CPU transport)
+
+The POSIX arm, built for macOS (`DXR_CONV_MACOS` in `CMakeLists.txt`): the same provider source,
+the same NeurD module (`leia_conv_neurd_posix.cpp`) and the same CPU transport as desktop Linux.
+On macOS the runtime offers providers host memory only: its conversion host's GPU lane is
+`OPAQUE_FD`, which MoltenVK cannot export, so a GPU (`IOSURFACE`) lane is later work on both sides.
+
+| | Linux | macOS |
+|---|---|---|
+| Binary | `DisplayXR-LeiaConversion.so` (version script) | `DisplayXR-LeiaConversion.dylib`, arm64; one export `_xrtConversionPluginNegotiate` (`conversion_plugin_exports.exp`, `-exported_symbols_list`) |
+| NeurD | `libNeurD.so` | `libNeurD.dylib`: NeurD 0.5.2 or later, CoreML by default (Neural Engine / GPU), OpenVINO as its fallback; views rendered with Metal |
+| Aux depth | OpenVINO; CUDA from 0.5.2 | CoreML and OpenVINO (the R32F depth of the same inference) |
+| Signature | manifest, enforced from 0.5.2 | no signed release yet: loaded from a root-only location only ([above](#signature-check-before-load)) |
+| Registration | a discovery root of the `.deb` | `/Library/Application Support/DisplayXR/DisplayProcessors/` (machine) or `~/Library/Application Support/DisplayXR/DisplayProcessors/` (user), or `XRT_PLUGIN_SEARCH_PATH`; the build writes a dev manifest under `build-macos/src/_conv_manifest/` |
+
+**Finding NeurD (no load).** In order: the `NeurDPath` setting (the `.dylib` or its directory;
+pins it), the NeurD runtime `.pkg`'s install directory
+`/Library/Application Support/Immersity/NeurD-Runtime` (`NEURD_MACOS_INSTALL_DIR` in media_sdk;
+NeurD's own loader falls back to it too), `NEURD_PATH`, each `DYLD_LIBRARY_PATH` directory (a
+hardened host strips it), then the per-user root
+`~/Library/Application Support/Immersity/NeurD-Runtime`. The install's `VERSION.txt` is the
+pre-load version, as on Linux.
+
+**The table guard.** macOS has no ELF symbol size to fall back on, and needs none: every macOS
+NeurD exports `NeurD_get_table_size`. Without it, the provider trusts only entries introduced
+before the library's own version, as on Linux.
+
+**Building.** `./scripts/build-macos.sh` (Xcode command line tools, CMake, Ninja). It configures
+the runtime headless and builds only `xrt-interfaces`, `aux_util` and `aux_os` from it. Two macOS
+defaults keep that self-contained: the runtime's bundled cJSON (`XRT_HAVE_SYSTEM_CJSON=OFF`, so a
+Homebrew `libcjson` of another architecture is never picked up), and, when `glslangValidator` is
+not installed, a stand-in for the runtime's shader step (no runtime shader is compiled). The NeurD
+headers are the Linux pin (`NEURD_SDK_REF_LINUX`): the macOS arm compiles the same calls. All the
+POSIX ctests run (17 today, the fake `libNeurD.dylib` table and signature tests included).
+
+**Testing without the panel.** As on Linux, with the `.dylib`:
+
+```bash
+./scripts/build-macos.sh
+build-macos/src/conv_leia_harness --provider build-macos/src/DisplayXR-LeiaConversion.dylib \
+    --neurd-path "/Library/Application Support/Immersity/NeurD-Runtime" \
+    --input frame.png --out views.png --frames 30 --depth depth.f32
+```
+
+A NeurD from a build tree needs `--set SignatureCheck=audit`. Measured on an M1 Pro (NeurD 0.5.2,
+CoreML, 1280x720 still, off-axis camera from the runtime's default viewpoints): warm 7.2 s
+(model load), convert median 37 ms (29 ms of it in NeurD), with the aux depth 39 ms; views and a
+1024x576 R32F depth of the same inference.
+
+**Not yet on macOS:** the `.pkg` (payload under `/Library/Application Support/DisplayXR/`, the
+runtime's trusted prefix, as the Leia SR plug-in's `installer/macos/build_pkg.sh` does), the CI
+lane, and the GPU lane (`IOSURFACE` in and out over NeurD's `_mtl` calls, which needs the runtime's
+conversion host to offer IOSurfaces first).

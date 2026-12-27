@@ -131,6 +131,35 @@ leia_sig_decide(enum leia_sig_mode mode,
 	return LEIA_SIG_POLICY_AUDIT;
 }
 
+enum leia_sig_policy
+leia_sig_decide_macos(enum leia_sig_mode mode, bool has_manifest, bool location_ok, const char **why)
+{
+	const char *dummy = NULL;
+	if (why == NULL) {
+		why = &dummy;
+	}
+	if (mode == LEIA_SIG_MODE_AUDIT) {
+		*why = "SignatureCheck=audit (development)";
+		return LEIA_SIG_POLICY_AUDIT;
+	}
+	if (mode == LEIA_SIG_MODE_ENFORCE) {
+		*why = "SignatureCheck=enforce";
+		return LEIA_SIG_POLICY_ENFORCE;
+	}
+	if (has_manifest) {
+		*why = "it carries a signature manifest";
+		return LEIA_SIG_POLICY_ENFORCE;
+	}
+	if (location_ok) {
+		// Only root can have put it there: the .pkg's install directory.
+		*why = "no signed macOS release exists yet, and it sits in a root-only location";
+		return LEIA_SIG_POLICY_AUDIT;
+	}
+	*why = "unsigned, and not in a root-only location (no signed macOS release exists yet, so only the "
+	       "installed package's directory is trusted)";
+	return LEIA_SIG_POLICY_ENFORCE;
+}
+
 #ifndef _WIN32
 
 /*

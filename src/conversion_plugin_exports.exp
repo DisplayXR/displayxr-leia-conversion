@@ -1,0 +1,5 @@
+# DisplayXR-LeiaConversion.dylib (macOS): exactly one export, as
+# conversion_plugin_exports.version does on Linux. aux_util / aux_os and
+# everything else stay local, so the provider never binds to (or interposes)
+# the hosting process's copies.
+_xrtConversionPluginNegotiate

@@ -55,6 +55,27 @@ test_parse_mode(void)
 }
 
 static void
+test_policy_macos(void)
+{
+	const char *why = NULL;
+	// Explicit modes win.
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUDIT, true, false, &why) == LEIA_SIG_POLICY_AUDIT);
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_ENFORCE, false, true, &why) == LEIA_SIG_POLICY_ENFORCE);
+	// Auto: a manifest is enforced wherever it is,
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, true, true, &why) == LEIA_SIG_POLICY_ENFORCE);
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, true, false, &why) == LEIA_SIG_POLICY_ENFORCE);
+	// an unsigned library in a root-only location (the .pkg's) is audited,
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, false, true, &why) == LEIA_SIG_POLICY_AUDIT);
+	CHECK(why != NULL && strstr(why, "root-only") != NULL);
+	// and anywhere else refused.
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, false, false, &why) == LEIA_SIG_POLICY_ENFORCE);
+	CHECK(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, false, false, NULL) == LEIA_SIG_POLICY_ENFORCE);
+	// Admission: an unsigned candidate passes only under audit.
+	CHECK(leia_sig_admit(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, false, true, NULL), LEIA_SIG_UNSIGNED));
+	CHECK(!leia_sig_admit(leia_sig_decide_macos(LEIA_SIG_MODE_AUTO, false, false, NULL), LEIA_SIG_UNSIGNED));
+}
+
+static void
 test_policy(void)
 {
 	const uint64_t min = LEIA_SIG_VERSION(0, 5, 3);
@@ -538,6 +559,7 @@ main(int argc, char **argv)
 	(void)argv;
 #endif
 	test_parse_mode();
+	test_policy_macos();
 	test_policy();
 #ifndef _WIN32
 	test_rfc8032();

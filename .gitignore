@@ -11,3 +11,4 @@ __pycache__/
 # Fetched NeurD headers (Leia-private; scripts/fetch-neurd-headers.{sh,ps1}).
 # Never commit or re-host them.
 NeurD-SDK-*/
+build-macos/
