@@ -178,6 +178,20 @@ leia_conv_convergence(uint32_t mode, float value, uint32_t depth_kind, float *ou
 uint32_t
 leia_conv_depth_kind(uint32_t units, uint32_t encoding);
 
+/*! A gap between two converts of a stream longer than this starts a new scene (a pause, a tab
+ *  switch, a source that stopped sending): 250 ms, the rule NeurD applied itself before 0.5.2-rc9. */
+#define LEIA_CONV_NEW_SCENE_GAP_NS 250000000ull
+
+/*!
+ * Whether a stream's convert starting at @p now_ns starts a new scene, which a pipelined NeurD
+ * stream must be told (NeurD_convert_params::discontinuity, or it renders one frame of the previous
+ * scene): @p pending (the stream's first frame, or a cut / seek the runtime flagged with
+ * FRAME_RESET), or more than LEIA_CONV_NEW_SCENE_GAP_NS since the last convert's start
+ * @p last_ns (0 = none yet). A clock that went backwards is not a gap.
+ */
+bool
+leia_conv_policy_new_scene(bool pending, uint64_t last_ns, uint64_t now_ns);
+
 #ifdef __cplusplus
 }
 #endif

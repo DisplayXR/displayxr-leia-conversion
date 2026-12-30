@@ -827,6 +827,10 @@ struct lift_stream
 	uint32_t cam_logged = ~0u;  //!< camera path last logged
 	uint32_t vp_logged = ~0u;   //!< viewpoint contract last logged
 	bool vk_depth_off = false;  //!< a GPU-lane depth request cost a frame: no more on this stream
+	// NeurD_convert_params::discontinuity: a pipelined NeurD stream (NEURD_PROP_PIPELINE) renders
+	// the previous frame's color with its depth, so the first frame of a new scene must say so.
+	bool new_scene = true;       //!< the next convert starts a scene: the stream's first, or after FRAME_RESET
+	uint64_t last_convert_ns = 0; //!< the last convert's start: a longer gap is a new scene too
 	bool depth_valid = false;   //!< depth_out describes the last convert's depth
 	struct leia_lift_neurd_depth depth_out = {};
 	// TimingLog diagnostics (plane_record): where the off-axis screen plane sat over the window.
@@ -1263,9 +1267,16 @@ leia_lift_neurd_stream_destroy(struct leia_lift_neurd *lift, uint64_t id)
 extern "C" void
 leia_lift_neurd_stream_reset(struct leia_lift_neurd *lift, uint64_t id)
 {
-	// NeurD's CPU path keeps no temporal state per stream: nothing to reset.
-	(void)lift;
-	(void)id;
+	// A cut or a seek (XRT_CONV_FRAME_RESET): NeurD keeps no other temporal state per stream than
+	// its pipeline (NEURD_PROP_PIPELINE), which the next convert's discontinuity drops.
+	if (lift == nullptr) {
+		return;
+	}
+	for (auto &it : lift->streams) {
+		if (it.id == id) {
+			it.new_scene = true;
+		}
+	}
 }
 
 namespace {
@@ -1724,6 +1735,14 @@ convert_impl(struct leia_lift_neurd *lift,
 		// ever cost this stream a frame; the CPU lane where its backend reads depth back.
 		cp.want_depth = (s->retain && (vk ? (g.vk_depth && !s->vk_depth_off) : g.float_depth)) ? NEURD_TRUE
 		                                                                                      : NEURD_FALSE;
+#ifdef DXR_LEIA_NEURD_HAS_DISCONTINUITY
+		// A new scene: the stream's first frame, the one after a cut or a seek (FRAME_RESET), or one
+		// after a pause. NeurD no longer times pauses itself; a pipelined stream would otherwise
+		// show one frame of the previous scene.
+		cp.discontinuity = leia_conv_policy_new_scene(s->new_scene, s->last_convert_ns, t0) ? NEURD_TRUE
+		                                                                                    : NEURD_FALSE;
+#endif
+		s->last_convert_ns = t0;
 		if (use_oa) {
 			oa_screen.struct_size = (uint32_t)sizeof(oa_screen);
 			oa_screen.screen_width_m = sc.screen_width_m;
@@ -1844,6 +1863,9 @@ convert_impl(struct leia_lift_neurd *lift,
 		}
 	}
 #endif
+	if (converted) {
+		s->new_scene = false; // a frame of the new scene is out (a failed one leaves it pending)
+	}
 	if (vk && !converted) {
 		return false; // a build without the GPU path never gets here with vk
 	}

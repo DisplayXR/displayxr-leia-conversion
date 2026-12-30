@@ -263,3 +263,12 @@ leia_conv_installed_usable(const struct leia_conv_module_view *in)
 	default: return false; // ABSENT, TOO_OLD, UNLICENSED, LOAD_FAILED, DISABLED
 	}
 }
+
+bool
+leia_conv_policy_new_scene(bool pending, uint64_t last_ns, uint64_t now_ns)
+{
+	if (pending || last_ns == 0) {
+		return true;
+	}
+	return now_ns > last_ns && now_ns - last_ns > LEIA_CONV_NEW_SCENE_GAP_NS;
+}
