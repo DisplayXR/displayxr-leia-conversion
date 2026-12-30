@@ -251,6 +251,19 @@ test_depth_kind(void)
 	CHECK(leia_conv_depth_kind(0u, 0u) == LEIA_CONV_DEPTH_AFFINE);
 }
 
+static void
+test_new_scene(void)
+{
+	const uint64_t t = 10ull * 1000000000ull; // 10 s
+	const uint64_t frame = 33333333ull;      // 30 fps
+	CHECK(leia_conv_policy_new_scene(true, t, t + frame));  // first frame, or after FRAME_RESET
+	CHECK(leia_conv_policy_new_scene(false, 0, t));         // no convert before: first frame
+	CHECK(!leia_conv_policy_new_scene(false, t, t + frame)); // the next frame of a playing video
+	CHECK(!leia_conv_policy_new_scene(false, t, t + LEIA_CONV_NEW_SCENE_GAP_NS)); // exactly the gap: still on
+	CHECK(leia_conv_policy_new_scene(false, t, t + LEIA_CONV_NEW_SCENE_GAP_NS + 1)); // a pause
+	CHECK(!leia_conv_policy_new_scene(false, t, t - frame)); // a clock that went backwards
+}
+
 int
 main(void)
 {
@@ -260,6 +273,7 @@ main(void)
 	test_extents();
 	test_convergence();
 	test_depth_kind();
+	test_new_scene();
 	printf("test_conv_leia_policy: %d checks, %d failed\n", g_checks, g_fail);
 	return g_fail == 0 ? 0 : 1;
 }

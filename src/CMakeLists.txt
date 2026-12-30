@@ -148,6 +148,9 @@ if(NOT WIN32)
     file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_vk REGEX "NeurD_convert_stream_vk_ex[ ]*[(]")
     # NeurD >= 0.5.2: float depth on the GPU lane (an R32F target, NeurD_vk_caps::depth_pix_fmts).
     file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_vk_depth REGEX "NEURD_VK_USAGE_DEPTH")
+    # NeurD >= 0.5.2-rc9: NeurD_convert_params::discontinuity, which a pipelined stream needs after a
+    # cut, a seek or a pause (NEURD_PROP_PIPELINE no longer guesses it).
+    file(STRINGS "${NEURD_SDK_ROOT}/include/NeurD.h" _lc_discontinuity REGEX "NeurD_bool[ ]+discontinuity;")
     function(leia_conv_configure_posix tgt)
         target_include_directories(${tgt} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}
@@ -158,6 +161,9 @@ if(NOT WIN32)
             DXR_PLUGIN_GIT_DESC="${DXR_PLUGIN_GIT_DESC}")
         if(_lc_cpu_ex)
             target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_CPU_EX)
+        endif()
+        if(_lc_cpu_ex AND _lc_discontinuity)
+            target_compile_definitions(${tgt} PRIVATE DXR_LEIA_NEURD_HAS_DISCONTINUITY)
         endif()
         if(_lc_vk AND _lc_cpu_ex)
             # The runtime's POSIX GPU lane: OPAQUE_FD in, OPAQUE_FD views out.
@@ -180,6 +186,11 @@ if(NOT WIN32)
         if(_lc_vk_depth)
             set(_lc_cpu_ex_note "${_lc_cpu_ex_note} with float depth")
         endif()
+    endif()
+    if(_lc_cpu_ex AND _lc_discontinuity)
+        set(_lc_cpu_ex_note "${_lc_cpu_ex_note}; discontinuity after cuts, seeks and pauses")
+    elseif(_lc_cpu_ex)
+        set(_lc_cpu_ex_note "${_lc_cpu_ex_note}; headers predate NeurD_convert_params::discontinuity: a pipelined stream shows one frame of the previous scene after a cut")
     endif()
     message(STATUS "Leia conversion provider: building DisplayXR-LeiaConversion.so (CPU transport; NeurD "
                    "headers at ${NEURD_SDK_ROOT}; ${_lc_cpu_ex_note})")
