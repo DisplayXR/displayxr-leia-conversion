@@ -73,6 +73,7 @@
 // NeurD signature drift is a compile error in this file.
 #include <NeurD.h>
 
+#include "leia_conv_policy.h"
 #include "leia_lift_depth.h"
 #include "leia_lift_viewpoint.h"
 #include "leia_neurd_sig.h"
@@ -91,6 +92,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <string>
 #include <new>
@@ -1479,6 +1481,94 @@ setup_nd_device_locked()
 	return true;
 }
 
+//! At most this many model-variant lines per NeurD load (a strange folder must not flood the log).
+constexpr int kMaxVariantLines = 8;
+
+/*!
+ * Say which model variants are installed beside the loaded NeurD's TensorRT
+ * engines (`models\trt\<arch>\<model>.<variant>.trt`) and whether the selected
+ * video model can use them: NeurD considers a variant only with the video model
+ * it belongs to, so one of the other model sits there without effect and
+ * without a word from NeurD. File names only; nothing is opened. A missing
+ * folder is normal and silent. Called once per NeurD load.
+ */
+void
+log_model_variants(HMODULE lib, bool metric_selected, const char *source)
+{
+	constexpr size_t kPathCap = 1024;
+	// The directory of the module that is mapped, not of a new lookup.
+	wchar_t root[kPathCap] = {};
+	const DWORD n = GetModuleFileNameW(lib, root, (DWORD)kPathCap);
+	if (n == 0 || n >= kPathCap) {
+		return;
+	}
+	size_t dir_len = n;
+	while (dir_len > 0 && root[dir_len - 1] != L'\\' && root[dir_len - 1] != L'/') {
+		dir_len--;
+	}
+	if (dir_len == 0) {
+		return;
+	}
+	root[dir_len] = L'\0'; // keeps the separator
+
+	const uint32_t selected = metric_selected ? LEIA_CONV_VIDEO_MODEL_METRIC : LEIA_CONV_VIDEO_MODEL_FAST;
+	const char *selected_str = metric_selected ? "metric" : "fast";
+	wchar_t pattern[kPathCap] = {};
+	int w = swprintf(pattern, kPathCap, L"%lsmodels\\trt\\*", root);
+	if (w <= 0 || (size_t)w >= kPathCap) {
+		return;
+	}
+	WIN32_FIND_DATAW arch = {};
+	HANDLE archs = FindFirstFileW(pattern, &arch);
+	if (archs == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	int lines = 0;
+	do {
+		if ((arch.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || wcscmp(arch.cFileName, L".") == 0 ||
+		    wcscmp(arch.cFileName, L"..") == 0) {
+			continue;
+		}
+		// Engines only (.trt, .enctrt): not a checksum or a backup next to one.
+		w = swprintf(pattern, kPathCap, L"%lsmodels\\trt\\%ls\\*trt", root, arch.cFileName);
+		if (w <= 0 || (size_t)w >= kPathCap) {
+			continue;
+		}
+		WIN32_FIND_DATAW file = {};
+		HANDLE files = FindFirstFileW(pattern, &file);
+		if (files == INVALID_HANDLE_VALUE) {
+			continue;
+		}
+		do {
+			char arch_name[MAX_PATH * 3] = {}; // UTF-8: at most 3 bytes per UTF-16 unit
+			char file_name[MAX_PATH * 3] = {};
+			if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+			    WideCharToMultiByte(CP_UTF8, 0, arch.cFileName, -1, arch_name, (int)sizeof(arch_name), nullptr,
+			                        nullptr) <= 0 ||
+			    WideCharToMultiByte(CP_UTF8, 0, file.cFileName, -1, file_name, (int)sizeof(file_name), nullptr,
+			                        nullptr) <= 0) {
+				continue;
+			}
+			uint32_t model = LEIA_CONV_VIDEO_MODEL_OTHER;
+			const uint32_t v = leia_conv_model_variant_of(file_name, selected, &model);
+			if (v == LEIA_CONV_VARIANT_UNUSED) {
+				const char *model_str = model == LEIA_CONV_VIDEO_MODEL_METRIC ? "metric" : "fast";
+				U_LOG_W("Leia lift: NeurD model variant \"%s\\%s\" is installed but not in use: it belongs to the "
+				        "%s video model and VideoModel is %s (%s). Set VideoModel=%s to use it.",
+				        arch_name, file_name, model_str, selected_str, source, model_str);
+				lines++;
+			} else if (v == LEIA_CONV_VARIANT_SELECTED) {
+				U_LOG_W("Leia lift: NeurD model variant \"%s\\%s\" is installed for the selected video model "
+				        "(VideoModel is %s (%s)); NeurD decides whether to load it.",
+				        arch_name, file_name, selected_str, source);
+				lines++;
+			}
+		} while (lines < kMaxVariantLines && FindNextFileW(files, &file));
+		FindClose(files);
+	} while (lines < kMaxVariantLines && FindNextFileW(archs, &arch));
+	FindClose(archs);
+}
+
 /*!
  * Background worker: load (once) + init (retryable). Runs detached; publishes
  * the outcome through g.state.
@@ -1719,6 +1809,10 @@ activation_worker()
 		        k0.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY ? "metric" : "fast",
 		        knob_src_str(k0.src_video_model), (double)k0.depth_gain, knob_src_str(k0.src_depth_gain), (int)k0.dilate,
 		        knob_src_str(k0.src_dilate));
+		if (be == NEURD_BACKEND_CUDA) {
+			log_model_variants(g.lib, k0.video_model == NEURD_MODEL_VIDEO_METRIC_QUALITY,
+			                   knob_src_str(k0.src_video_model));
+		}
 		if (k0.interactive_min != 0) {
 			U_LOG_W("Leia lift: DXR_LEIA_LIFT_INTERACTIVE_MIN=%u.%u.%u (%s) — assuming interactive convert on NeurD "
 			        "%u.%u.%u (only for the internal-interactive dev package; a stock 0.4.4 will crash here)",

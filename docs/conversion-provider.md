@@ -209,6 +209,19 @@ displayxr-cli conv unset leia-conversion Backend
 Types, defaults and the accepted words are in the table `g_settings` in `src/leia_conv_plugin.cpp`
 (17 keys on Windows, 19 on Linux); keep it in step with the modules' `read_knobs` and this table.
 
+**Model variants (Windows, CUDA / TensorRT).** A NeurD build can install a variant of a model next to
+the plain engine, named `<model>.<variant>.trt` under `models\trt\<arch>\` in NeurD's directory. NeurD
+considers it only with the video model it belongs to, so a variant of the metric model does nothing
+while `VideoModel` is `fast` (the default). Once per NeurD load, after the `knobs` line, the provider
+logs each variant it finds (at most 8), judged by the file name alone:
+
+```
+Leia lift: NeurD model variant "<arch>\video-metric-v9.foo.trt" is installed but not in use: it belongs to the metric video model and VideoModel is fast (default). Set VideoModel=metric to use it.
+```
+
+For a variant of the selected model the line says that it is installed and that NeurD decides whether
+to load it: the provider cannot tell from outside.
+
 ## Registration
 
 The installer writes, in the 64-bit view:

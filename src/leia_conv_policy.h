@@ -192,6 +192,31 @@ leia_conv_depth_kind(uint32_t units, uint32_t encoding);
 bool
 leia_conv_policy_new_scene(bool pending, uint64_t last_ns, uint64_t now_ns);
 
+/*! @name The video model a model file belongs to (the VideoModel setting's two values) @{ */
+#define LEIA_CONV_VIDEO_MODEL_OTHER 0u //!< neither, or not told by the name
+#define LEIA_CONV_VIDEO_MODEL_FAST 1u
+#define LEIA_CONV_VIDEO_MODEL_METRIC 2u
+/*! @} */
+
+/*! @name leia_conv_model_variant_of's answers @{ */
+#define LEIA_CONV_VARIANT_NONE 0u     //!< not a variant file, or of neither video model
+#define LEIA_CONV_VARIANT_SELECTED 1u //!< a variant of the selected video model
+#define LEIA_CONV_VARIANT_UNUSED 2u   //!< a variant of the other video model: not in use
+/*! @} */
+
+/*!
+ * Classify an installed model file by its name (no directory) against the
+ * selected video model @p selected (LEIA_CONV_VIDEO_MODEL_FAST / _METRIC).
+ * A variant is named `<model>.<variant>.<ext>`, all three parts non-empty; a
+ * plain `<model>.<ext>` is not one. The last two dots split the name, so
+ * `<model>` may hold dots itself. The video model is read from `<model>` only
+ * ("metric", else "fast"; case ignored), never from the variant's own name.
+ * @p out_model (optional) gets the file's LEIA_CONV_VIDEO_MODEL_*, OTHER
+ * whenever the answer is NONE.
+ */
+uint32_t
+leia_conv_model_variant_of(const char *file_name, uint32_t selected, uint32_t *out_model);
+
 #ifdef __cplusplus
 }
 #endif
