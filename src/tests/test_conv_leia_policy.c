@@ -264,6 +264,60 @@ test_new_scene(void)
 	CHECK(!leia_conv_policy_new_scene(false, t, t - frame)); // a clock that went backwards
 }
 
+//! The answer for @p name, checking that the file's model is @p want_model.
+static uint32_t
+variant(const char *name, uint32_t selected, uint32_t want_model)
+{
+	uint32_t model = 0xA5A5A5A5u;
+	const uint32_t r = leia_conv_model_variant_of(name, selected, &model);
+	CHECK(model == want_model);
+	CHECK(leia_conv_model_variant_of(name, selected, NULL) == r);
+	return r;
+}
+
+static void
+test_model_variant(void)
+{
+	const uint32_t fast = LEIA_CONV_VIDEO_MODEL_FAST;
+	const uint32_t metric = LEIA_CONV_VIDEO_MODEL_METRIC;
+	const uint32_t other = LEIA_CONV_VIDEO_MODEL_OTHER;
+
+	// A variant of each video model, under each selection.
+	CHECK(variant("video-metric-v9.foo.trt", fast, metric) == LEIA_CONV_VARIANT_UNUSED);
+	CHECK(variant("video-metric-v9.foo.trt", metric, metric) == LEIA_CONV_VARIANT_SELECTED);
+	CHECK(variant("video-fast-v9.foo.trt", metric, fast) == LEIA_CONV_VARIANT_UNUSED);
+	CHECK(variant("video-fast-v9.foo.trt", fast, fast) == LEIA_CONV_VARIANT_SELECTED);
+	CHECK(variant("Video-METRIC-v9.Foo.TRT", fast, metric) == LEIA_CONV_VARIANT_UNUSED); // case ignored
+
+	// Plain engines are not variants.
+	CHECK(variant("video-metric-v9.trt", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("video-fast-v9.enctrt", fast, other) == LEIA_CONV_VARIANT_NONE);
+
+	// The variant's own name and the extension never decide the model.
+	CHECK(variant("video-metric-v9.fast.trt", fast, metric) == LEIA_CONV_VARIANT_UNUSED);
+	CHECK(variant("video-fast-v9.metric.trt", fast, fast) == LEIA_CONV_VARIANT_SELECTED);
+	CHECK(variant("video-v9.metric.trt", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("video-v9.foo.metric", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("video-metri.cfoo.trt", fast, other) == LEIA_CONV_VARIANT_NONE); // not across the dot
+
+	// A model name with a dot of its own.
+	CHECK(variant("video-metric-v9.1.foo.trt", fast, metric) == LEIA_CONV_VARIANT_UNUSED);
+
+	// Neither video model: ignored.
+	CHECK(variant("photo-v9.foo.trt", fast, other) == LEIA_CONV_VARIANT_NONE);
+
+	// Odd names.
+	CHECK(variant(NULL, fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant(".", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("..", fast, other) == LEIA_CONV_VARIANT_NONE);
+	CHECK(variant("video-metric-v9", fast, other) == LEIA_CONV_VARIANT_NONE);      // no extension
+	CHECK(variant(".video-metric-v9", fast, other) == LEIA_CONV_VARIANT_NONE);     // leading dot only
+	CHECK(variant(".metric.trt", fast, other) == LEIA_CONV_VARIANT_NONE);          // empty model
+	CHECK(variant("video-metric-v9..trt", fast, other) == LEIA_CONV_VARIANT_NONE); // empty variant
+	CHECK(variant("video-metric-v9.foo.", fast, other) == LEIA_CONV_VARIANT_NONE); // empty extension
+}
+
 int
 main(void)
 {
@@ -274,6 +328,7 @@ main(void)
 	test_convergence();
 	test_depth_kind();
 	test_new_scene();
+	test_model_variant();
 	printf("test_conv_leia_policy: %d checks, %d failed\n", g_checks, g_fail);
 	return g_fail == 0 ? 0 : 1;
 }

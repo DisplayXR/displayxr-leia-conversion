@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 void
 leia_conv_readiness_of(const struct leia_conv_module_view *in, struct leia_conv_readiness *out)
@@ -271,4 +272,62 @@ leia_conv_policy_new_scene(bool pending, uint64_t last_ns, uint64_t now_ns)
 		return true;
 	}
 	return now_ns > last_ns && now_ns - last_ns > LEIA_CONV_NEW_SCENE_GAP_NS;
+}
+
+//! @p word (lower case) occurs in the first @p len characters of @p s, ASCII case ignored.
+static bool
+contains_word(const char *s, size_t len, const char *word)
+{
+	for (size_t i = 0; i < len; i++) {
+		size_t j = 0;
+		while (word[j] != '\0' && i + j < len) {
+			const char c = s[i + j];
+			if ((c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c) != word[j]) {
+				break;
+			}
+			j++;
+		}
+		if (word[j] == '\0') {
+			return true;
+		}
+	}
+	return false;
+}
+
+uint32_t
+leia_conv_model_variant_of(const char *file_name, uint32_t selected, uint32_t *out_model)
+{
+	if (out_model != NULL) {
+		*out_model = LEIA_CONV_VIDEO_MODEL_OTHER;
+	}
+	if (file_name == NULL) {
+		return LEIA_CONV_VARIANT_NONE;
+	}
+	const char *ext = strrchr(file_name, '.');
+	if (ext == NULL || ext[1] == '\0') {
+		return LEIA_CONV_VARIANT_NONE;
+	}
+	// The dot before the extension's: model_len = where it is.
+	size_t model_len = (size_t)(ext - file_name);
+	const size_t stem_len = model_len;
+	while (model_len > 0 && file_name[model_len - 1] != '.') {
+		model_len--;
+	}
+	if (model_len < 2 || model_len == stem_len) {
+		return LEIA_CONV_VARIANT_NONE; // no second dot, or an empty model / variant
+	}
+	model_len--;
+
+	uint32_t model = LEIA_CONV_VIDEO_MODEL_OTHER;
+	if (contains_word(file_name, model_len, "metric")) {
+		model = LEIA_CONV_VIDEO_MODEL_METRIC;
+	} else if (contains_word(file_name, model_len, "fast")) {
+		model = LEIA_CONV_VIDEO_MODEL_FAST;
+	} else {
+		return LEIA_CONV_VARIANT_NONE;
+	}
+	if (out_model != NULL) {
+		*out_model = model;
+	}
+	return model == selected ? LEIA_CONV_VARIANT_SELECTED : LEIA_CONV_VARIANT_UNUSED;
 }
